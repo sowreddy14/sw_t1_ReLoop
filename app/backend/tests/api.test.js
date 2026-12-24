@@ -7,7 +7,13 @@ import { createApp } from '../src/app.js';
 import { getJwtSecret } from '../src/middleware/auth.js';
 
 function createMockPool(queryHandler) {
-  return { query: queryHandler };
+  return {
+    query: queryHandler,
+    connect: async () => ({
+      query: queryHandler,
+      release: () => {},
+    }),
+  };
 }
 
 test('GET /api/health returns 200 when database is connected', async () => {
@@ -87,4 +93,123 @@ test('GET /api/auth/me rejects unauthenticated requests and accepts valid JWT', 
     .set('Authorization', `Bearer ${token}`);
   assert.equal(authed.status, 200);
   assert.equal(authed.body.user.email, 'test@apollo.edu');
+});
+
+test('GET /api/dashboard returns student dashboard sections for authenticated user', async () => {
+  const pool = createMockPool(async (sql) => {
+    if (sql.includes('FROM items WHERE owner_id')) {
+      return { rows: [{ id: 10, name: 'Desk Lamp', status: 'AVAILABLE' }] };
+    }
+    if (sql.includes('WHERE i.owner_id = $1')) {
+      return { rows: [{ id: 20, item_name: 'Desk Lamp', requester_name: 'Bob', status: 'PENDING' }] };
+    }
+    if (sql.includes('WHERE r.requester_id = $1')) {
+      return { rows: [{ id: 21, item_name: 'Book', owner_name: 'Alice', status: 'PENDING' }] };
+    }
+    if (sql.includes('FROM exchanges e')) {
+      return { rows: [{ id: 30, item_name: 'Chair', status: 'IN_PROGRESS' }] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+  const token = jwt.sign(
+    { id: 1, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const res = await request(app)
+    .get('/api/dashboard')
+    .set('Authorization', `Bearer ${token}`);
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.myListings.length, 1);
+  assert.equal(res.body.incomingRequests.length, 1);
+  assert.equal(res.body.myRequests.length, 1);
+  assert.equal(res.body.myExchanges.length, 1);
+});
+
+test('POST /api/requests/:id/accept reserves item in transaction and rejects competing requests', async () => {
+  const queries = [];
+  const pool = createMockPool(async (sql) => {
+    queries.push(sql);
+    if (sql.includes('FOR UPDATE OF i')) {
+      return {
+        rows: [
+          {
+            id: 5,
+            item_id: 10,
+            requester_id: 2,
+            owner_id: 1,
+            status: 'PENDING',
+            item_status: 'AVAILABLE',
+          },
+        ],
+      };
+    }
+    if (sql.includes('INSERT INTO exchanges')) {
+      return { rows: [{ id: 100, item_id: 10, status: 'IN_PROGRESS' }] };
+    }
+    return { rows: [] };
+  });
+
+  const app = createApp(pool);
+  const ownerToken = jwt.sign(
+    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const res = await request(app)
+    .post('/api/requests/5/accept')
+    .set('Authorization', `Bearer ${ownerToken}`);
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.exchange.status, 'IN_PROGRESS');
+  assert.ok(queries.some((q) => q.includes('BEGIN')));
+  assert.ok(queries.some((q) => q.includes('COMMIT')));
+});
+
+test('Admin routes reject STUDENT with 403 and allow ADMIN access', async () => {
+  const pool = createMockPool(async (sql) => {
+    if (sql.includes('COUNT(*)')) return { rows: [{ count: 3 }] };
+    if (sql.includes('FROM users')) {
+      return { rows: [{ id: 1, name: 'Alice', email: 'alice@apollo.edu', role: 'STUDENT' }] };
+    }
+    if (sql.includes('DELETE FROM items')) return { rows: [{ id: 10 }] };
+    if (sql.includes('FROM items')) {
+      return { rows: [{ id: 10, name: 'Old Fan', owner_name: 'Alice', status: 'AVAILABLE' }] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const studentToken = jwt.sign(
+    { id: 2, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
+    getJwtSecret()
+  );
+  const adminToken = jwt.sign(
+    { id: 99, email: 'admin@apollo.edu', name: 'Admin', role: 'ADMIN' },
+    getJwtSecret()
+  );
+
+  const forbidden = await request(app)
+    .get('/api/admin/users')
+    .set('Authorization', `Bearer ${studentToken}`);
+  assert.equal(forbidden.status, 403);
+
+  const usersRes = await request(app)
+    .get('/api/admin/users')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(usersRes.status, 200);
+  assert.equal(usersRes.body.users.length, 1);
+
+  const statsRes = await request(app)
+    .get('/api/admin/stats')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(statsRes.status, 200);
+  assert.equal(statsRes.body.stats.totalUsers, 3);
+
+  const delRes = await request(app)
+    .delete('/api/admin/items/10')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(delRes.status, 200);
 });
