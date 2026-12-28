@@ -289,10 +289,10 @@ export default function LandingPage() {
                     <ArrowRightIcon />
                   </Link>
                   <Link
-                    to="/login"
+                    to="/marketplace"
                     className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-6 py-3.5 text-sm font-semibold text-slate-800 transition-colors hover:border-forest-300 hover:bg-forest-50/60"
                   >
-                    Sign in
+                    Browse marketplace
                   </Link>
                 </>
               )}

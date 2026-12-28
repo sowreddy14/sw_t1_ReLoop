@@ -26,6 +26,11 @@ export default function Footer() {
             </h3>
             <ul className="mt-3 space-y-2.5 text-sm text-slate-600">
               <li>
+                <Link to="/marketplace" className="hover:text-forest-800">
+                  Browse Marketplace
+                </Link>
+              </li>
+              <li>
                 <a href="/#how-it-works" className="hover:text-forest-800">
                   How It Works
                 </a>
@@ -38,11 +43,6 @@ export default function Footer() {
               <li>
                 <a href="/#architecture" className="hover:text-forest-800">
                   System Architecture
-                </a>
-              </li>
-              <li>
-                <a href="/#team" className="hover:text-forest-800">
-                  Team &amp; Sprint
                 </a>
               </li>
             </ul>
