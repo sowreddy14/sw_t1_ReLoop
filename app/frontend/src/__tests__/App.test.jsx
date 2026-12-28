@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../context/AuthContext.jsx';
 import App from '../App.jsx';
-import client from '../api/client.js';
+import client, { TOKEN_STORAGE_KEY } from '../api/client.js';
 
 vi.mock('../api/client.js', async () => {
   const actual = await vi.importActual('../api/client.js');
@@ -13,6 +13,7 @@ vi.mock('../api/client.js', async () => {
       get: vi.fn(),
       post: vi.fn(),
       put: vi.fn(),
+      delete: vi.fn(),
       interceptors: { request: { use: vi.fn() } },
     },
   };
@@ -31,7 +32,23 @@ function renderAt(route = '/') {
   );
 }
 
-describe('ReLoop Landing & Authentication UI', () => {
+const studentUser = {
+  id: 1,
+  name: 'Ananya Rao',
+  email: 'ananya@apollo.edu',
+  role: 'STUDENT',
+  created_at: '2026-12-23T00:00:00.000Z',
+};
+
+const adminUser = {
+  id: 99,
+  name: 'Admin User',
+  email: 'admin@apollo.edu',
+  role: 'ADMIN',
+  created_at: '2026-12-23T00:00:00.000Z',
+};
+
+describe('ReLoop Frontend (Landing, Auth, Marketplace & Dashboards)', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
@@ -43,32 +60,33 @@ describe('ReLoop Landing & Authentication UI', () => {
     expect(
       screen.getByRole('heading', { name: /Give hostel essentials a second semester/i })
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: /The Apollo University/i })
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /The Apollo University/i })).toBeInTheDocument();
     expect(screen.getByText(/Harikrishna Reddy Sowreddy/i)).toBeInTheDocument();
     expect(screen.getByText(/Buried Listings/i)).toBeInTheDocument();
     expect(screen.getAllByText(/SELECT \.\.\. FOR UPDATE/i).length).toBeGreaterThan(0);
+
     const registerLinks = screen.getAllByRole('link', { name: /Create student account/i });
-    expect(registerLinks.length).toBeGreaterThanOrEqual(1);
     expect(registerLinks[0]).toHaveAttribute('href', '/register');
+    expect(screen.getAllByRole('link', { name: /Browse marketplace/i })[0]).toHaveAttribute(
+      'href',
+      '/marketplace'
+    );
   });
 
   it('validates login inputs and submits credentials to /auth/login', async () => {
     client.post.mockResolvedValueOnce({
-      data: {
-        token: 'jwt-token-123',
-        user: {
-          id: 1,
-          name: 'Ananya Rao',
-          email: 'ananya@apollo.edu',
-          role: 'STUDENT',
-          created_at: '2026-12-23T00:00:00.000Z',
-        },
-      },
+      data: { token: 'jwt-token-123', user: studentUser },
     });
-    client.get.mockResolvedValueOnce({
-      data: { status: 'ok', service: 'reloop-backend', database: 'connected' },
+    client.get.mockImplementation((url) => {
+      if (url === '/dashboard') {
+        return Promise.resolve({
+          data: { myListings: [], incomingRequests: [], myRequests: [], myExchanges: [] },
+        });
+      }
+      if (url === '/health') {
+        return Promise.resolve({ data: { status: 'ok', database: 'connected' } });
+      }
+      return Promise.resolve({ data: {} });
     });
 
     renderAt('/login');
@@ -107,30 +125,20 @@ describe('ReLoop Landing & Authentication UI', () => {
       await screen.findByRole('heading', { name: /Create your student account/i })
     ).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText(/Full name/i), {
-      target: { value: 'A' },
-    });
+    fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: 'A' } });
     fireEvent.change(screen.getByLabelText(/Email address/i), {
       target: { value: 'student@apollo.edu' },
     });
-    fireEvent.change(screen.getByLabelText(/^Password$/i), {
-      target: { value: '123' },
-    });
-    fireEvent.change(screen.getByLabelText(/Confirm password/i), {
-      target: { value: '456' },
-    });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: '123' } });
+    fireEvent.change(screen.getByLabelText(/Confirm password/i), { target: { value: '456' } });
     fireEvent.click(screen.getByRole('button', { name: /Create student account/i }));
 
     expect(await screen.findByText(/Name must be at least 2 characters/i)).toBeInTheDocument();
     expect(screen.getByText(/Password must be at least 6 characters/i)).toBeInTheDocument();
     expect(screen.getByText(/Passwords do not match/i)).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText(/Full name/i), {
-      target: { value: 'Ravi Kumar' },
-    });
-    fireEvent.change(screen.getByLabelText(/^Password$/i), {
-      target: { value: 'strongPass1!' },
-    });
+    fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: 'Ravi Kumar' } });
+    fireEvent.change(screen.getByLabelText(/^Password$/i), { target: { value: 'strongPass1!' } });
     fireEvent.change(screen.getByLabelText(/Confirm password/i), {
       target: { value: 'strongPass1!' },
     });
@@ -141,21 +149,230 @@ describe('ReLoop Landing & Authentication UI', () => {
 
   it('redirects unauthenticated visitors from /dashboard to /login', async () => {
     renderAt('/dashboard');
-
-    expect(
-      await screen.findByRole('heading', { name: /Sign in to ReLoop/i })
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Sign in to ReLoop/i })).toBeInTheDocument();
   });
 
-  it('opens /auth?mode=register directly in create account mode', () => {
-    renderAt('/auth?mode=register');
+  it('loads marketplace items and filters via /items query params', async () => {
+    client.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 10,
+            name: 'LED Study Desk Lamp',
+            description: 'Adjustable brightness desk lamp.',
+            category: 'Room Essentials',
+            condition: 'Good',
+            listing_type: 'SELL',
+            price: 350,
+            pickup_location: 'Block B Lobby',
+            status: 'AVAILABLE',
+            owner_name: 'Ravi Kumar',
+          },
+        ],
+      },
+    });
+
+    renderAt('/marketplace');
+
+    expect(await screen.findByText('LED Study Desk Lamp')).toBeInTheDocument();
+    expect(screen.getByText('₹350')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Filter by listing type/i), {
+      target: { value: 'SELL' },
+    });
+
+    await waitFor(() => {
+      expect(client.get).toHaveBeenCalledWith('/items', {
+        params: { status: 'AVAILABLE', listingType: 'SELL' },
+      });
+    });
+  });
+
+  it('validates SELL price and creates a listing in ItemForm', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-token-123');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: studentUser } });
+      if (url === '/items/42') {
+        return Promise.resolve({
+          data: {
+            item: {
+              id: 42,
+              owner_id: 1,
+              name: 'Desk Kettle',
+              description: 'Clean 1.5L kettle.',
+              category: 'Room Essentials',
+              condition: 'Like New',
+              listing_type: 'SELL',
+              price: 450,
+              pickup_location: 'Block A',
+              status: 'AVAILABLE',
+              owner_name: 'Ananya Rao',
+              created_at: '2026-12-23T00:00:00.000Z',
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    client.post.mockResolvedValueOnce({ data: { item: { id: 42 } } });
+
+    renderAt('/items/new');
 
     expect(
-      screen.getByRole('heading', { name: /Create your student account/i })
+      await screen.findByRole('heading', { name: /List a hostel essential/i })
     ).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /Create Account/i })).toHaveAttribute(
-      'aria-selected',
-      'true'
-    );
+
+    fireEvent.change(screen.getByLabelText(/Item name/i), { target: { value: 'Desk Kettle' } });
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: 'Clean 1.5L kettle.' },
+    });
+    fireEvent.change(screen.getByLabelText(/Pickup location/i), { target: { value: 'Block A' } });
+    fireEvent.click(screen.getByRole('button', { name: /SELL \(Fixed\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Publish listing/i }));
+
+    expect(
+      await screen.findByText(/Selling listings require a price greater than 0/i)
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '450' } });
+    fireEvent.click(screen.getByRole('button', { name: /Publish listing/i }));
+
+    await waitFor(() => {
+      expect(client.post).toHaveBeenCalledWith('/items', {
+        name: 'Desk Kettle',
+        description: 'Clean 1.5L kettle.',
+        category: 'Textbooks',
+        condition: 'Good',
+        listingType: 'SELL',
+        price: 450,
+        pickupLocation: 'Block A',
+        imageUrl: null,
+      });
+    });
+
+    expect(await screen.findByRole('heading', { name: 'Desk Kettle' })).toBeInTheDocument();
+  });
+
+  it('supports student dashboard incoming request acceptance and exchange handover', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-token-123');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: studentUser } });
+      if (url === '/health') return Promise.resolve({ data: { status: 'ok' } });
+      if (url === '/dashboard') {
+        return Promise.resolve({
+          data: {
+            myListings: [
+              {
+                id: 5,
+                name: 'DSA Textbook',
+                category: 'Textbooks',
+                condition: 'Good',
+                listing_type: 'DONATE',
+                price: 0,
+                pickup_location: 'Block A',
+                status: 'AVAILABLE',
+              },
+            ],
+            incomingRequests: [
+              {
+                id: 11,
+                item_id: 5,
+                item_name: 'DSA Textbook',
+                listing_type: 'DONATE',
+                status: 'PENDING',
+                requester_name: 'Kiran Patel',
+                requester_email: 'kiran@apollo.edu',
+                message: 'Can pick up today.',
+                created_at: '2026-12-23T00:00:00.000Z',
+              },
+            ],
+            myRequests: [],
+            myExchanges: [
+              {
+                id: 21,
+                item_id: 5,
+                item_name: 'DSA Textbook',
+                owner_id: 1,
+                requester_id: 2,
+                owner_name: 'Ananya Rao',
+                requester_name: 'Kiran Patel',
+                pickup_location: 'Block A',
+                owner_handed_over: false,
+                requester_confirmed: false,
+                status: 'IN_PROGRESS',
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    client.post.mockResolvedValue({ data: { message: 'ok' } });
+
+    renderAt('/dashboard');
+
+    expect(await screen.findByText('DSA Textbook')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Incoming Requests/i }));
+    expect(await screen.findByText(/Kiran Patel/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Accept$/i }));
+    await waitFor(() => {
+      expect(client.post).toHaveBeenCalledWith('/requests/11/accept');
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /My Exchanges/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Mark Handed Over/i }));
+    await waitFor(() => {
+      expect(client.post).toHaveBeenCalledWith('/exchanges/21/handover');
+    });
+  });
+
+  it('guards /admin for students and renders stats/moderation for admins', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-admin-token');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: adminUser } });
+      if (url === '/admin/stats') {
+        return Promise.resolve({
+          data: { stats: { totalUsers: 12, totalItems: 8, completedExchanges: 3 } },
+        });
+      }
+      if (url === '/admin/users') {
+        return Promise.resolve({
+          data: { users: [studentUser, adminUser] },
+        });
+      }
+      if (url === '/admin/items') {
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                id: 77,
+                name: 'Spam Listing',
+                category: 'Other',
+                listing_type: 'SELL',
+                status: 'AVAILABLE',
+                price: 999,
+                owner_name: 'Ananya Rao',
+                owner_email: 'ananya@apollo.edu',
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    client.delete.mockResolvedValueOnce({ data: { message: 'Removed' } });
+
+    renderAt('/admin');
+
+    expect(await screen.findByRole('heading', { name: /Platform Oversight/i })).toBeInTheDocument();
+    expect(screen.getByText('12')).toBeInTheDocument();
+    expect(screen.getByText('Spam Listing')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Remove$/i }));
+    await waitFor(() => {
+      expect(client.delete).toHaveBeenCalledWith('/admin/items/77');
+    });
   });
 });

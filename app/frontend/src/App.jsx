@@ -5,7 +5,11 @@ import LandingPage from './pages/LandingPage.jsx';
 import AuthPage from './pages/AuthPage.jsx';
 import Login from './pages/Login.jsx';
 import Register from './pages/Register.jsx';
+import Marketplace from './pages/Marketplace.jsx';
+import ItemDetail from './pages/ItemDetail.jsx';
+import ItemForm from './pages/ItemForm.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import AdminDashboard from './pages/AdminDashboard.jsx';
 import { useAuth } from './context/AuthContext.jsx';
 
 function ProtectedRoute({ children }) {
@@ -34,6 +38,24 @@ export default function App() {
       <main id="main-content" className="flex-1">
         <Routes>
           <Route path="/" element={<LandingPage />} />
+          <Route path="/marketplace" element={<Marketplace />} />
+          <Route path="/items/:id" element={<ItemDetail />} />
+          <Route
+            path="/items/new"
+            element={
+              <ProtectedRoute>
+                <ItemForm />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/items/:id/edit"
+            element={
+              <ProtectedRoute>
+                <ItemForm />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
@@ -42,6 +64,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <Dashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute>
+                <AdminDashboard />
               </ProtectedRoute>
             }
           />
