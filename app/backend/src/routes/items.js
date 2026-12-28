@@ -1,6 +1,13 @@
+import fs from 'fs/promises';
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
+import { uploadItemImage } from '../middleware/upload.js';
+
+async function cleanupUploadedFile(file) {
+  if (!file?.path) return;
+  await fs.unlink(file.path).catch(() => {});
+}
 
 const itemSchema = z
   .object({
@@ -95,15 +102,17 @@ export function createItemsRouter(pool) {
     }
   });
 
-  router.post('/', authenticate, async (req, res, next) => {
+  router.post('/', authenticate, uploadItemImage, async (req, res, next) => {
     try {
       const parsed = itemSchema.safeParse(req.body);
       if (!parsed.success) {
+        await cleanupUploadedFile(req.file);
         return res.status(400).json({ error: parsed.error.errors[0].message });
       }
 
       const data = parsed.data;
       const finalPrice = data.listingType === 'DONATE' ? 0 : data.price;
+      const imageUrl = req.file ? `/uploads/${req.file.filename}` : data.imageUrl || null;
 
       const result = await pool.query(
         `INSERT INTO items
@@ -119,34 +128,43 @@ export function createItemsRouter(pool) {
           data.listingType,
           finalPrice,
           data.pickupLocation,
-          data.imageUrl || null,
+          imageUrl,
         ]
       );
 
       return res.status(201).json({ item: result.rows[0] });
     } catch (err) {
+      await cleanupUploadedFile(req.file);
       return next(err);
     }
   });
 
-  router.put('/:id', authenticate, async (req, res, next) => {
+  router.put('/:id', authenticate, uploadItemImage, async (req, res, next) => {
     try {
       const existing = await pool.query('SELECT * FROM items WHERE id = $1', [req.params.id]);
       if (existing.rows.length === 0) {
+        await cleanupUploadedFile(req.file);
         return res.status(404).json({ error: 'Item not found' });
       }
       const item = existing.rows[0];
       if (item.owner_id !== req.user.id) {
+        await cleanupUploadedFile(req.file);
         return res.status(403).json({ error: 'Only the listing owner can edit this item' });
       }
 
       const parsed = itemSchema.safeParse(req.body);
       if (!parsed.success) {
+        await cleanupUploadedFile(req.file);
         return res.status(400).json({ error: parsed.error.errors[0].message });
       }
 
       const data = parsed.data;
       const finalPrice = data.listingType === 'DONATE' ? 0 : data.price;
+      const nextImageUrl = req.file
+        ? `/uploads/${req.file.filename}`
+        : data.imageUrl !== undefined
+          ? data.imageUrl
+          : item.image_url;
 
       const result = await pool.query(
         `UPDATE items
@@ -162,13 +180,14 @@ export function createItemsRouter(pool) {
           data.listingType,
           finalPrice,
           data.pickupLocation,
-          data.imageUrl !== undefined ? data.imageUrl : item.image_url,
+          nextImageUrl,
           req.params.id,
         ]
       );
 
       return res.status(200).json({ item: result.rows[0] });
     } catch (err) {
+      await cleanupUploadedFile(req.file);
       return next(err);
     }
   });

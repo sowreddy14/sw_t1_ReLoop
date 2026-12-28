@@ -1,3 +1,5 @@
+import fs from 'fs/promises';
+import path from 'path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
@@ -5,6 +7,7 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
 import { getJwtSecret } from '../src/middleware/auth.js';
+import { uploadsDir } from '../src/middleware/upload.js';
 
 function createMockPool(queryHandler) {
   return {
@@ -212,4 +215,160 @@ test('Admin routes reject STUDENT with 403 and allow ADMIN access', async () => 
     .delete('/api/admin/items/10')
     .set('Authorization', `Bearer ${adminToken}`);
   assert.equal(delRes.status, 200);
+});
+
+test('POST /api/items requires authentication and validates SELL price', async () => {
+  const pool = createMockPool(async () => ({ rows: [] }));
+  const app = createApp(pool);
+
+  const unauth = await request(app).post('/api/items').send({
+    name: 'Desk Lamp',
+    description: 'Warm LED desk lamp',
+    category: 'Electronics',
+    condition: 'Good',
+    listingType: 'DONATE',
+    pickupLocation: 'Block A',
+  });
+  assert.equal(unauth.status, 401);
+
+  const token = jwt.sign(
+    { id: 1, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const badSell = await request(app)
+    .post('/api/items')
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      name: 'Desk Lamp',
+      description: 'Warm LED desk lamp',
+      category: 'Electronics',
+      condition: 'Good',
+      listingType: 'SELL',
+      price: 0,
+      pickupLocation: 'Block A',
+    });
+  assert.equal(badSell.status, 400);
+});
+
+test('POST /api/items creates a DONATE item with JSON payload', async () => {
+  let capturedParams = null;
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('INSERT INTO items')) {
+      capturedParams = params;
+      return {
+        rows: [
+          {
+            id: 42,
+            owner_id: params[0],
+            name: params[1],
+            description: params[2],
+            category: params[3],
+            condition: params[4],
+            listing_type: params[5],
+            price: params[6],
+            pickup_location: params[7],
+            image_url: params[8],
+            status: 'AVAILABLE',
+          },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+  const token = jwt.sign(
+    { id: 1, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const res = await request(app)
+    .post('/api/items')
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      name: 'Study Chair',
+      description: 'Ergonomic hostel study chair',
+      category: 'Furniture',
+      condition: 'Good',
+      listingType: 'DONATE',
+      price: 99,
+      pickupLocation: 'Hostel Block B',
+    });
+
+  assert.equal(res.status, 201);
+  assert.equal(res.body.item.id, 42);
+  assert.equal(res.body.item.price, 0);
+  assert.equal(capturedParams[6], 0);
+  assert.equal(capturedParams[8], null);
+});
+
+test('POST /api/items uploads image via Multer, serves it from /uploads, and rejects non-images', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('INSERT INTO items')) {
+      return {
+        rows: [
+          {
+            id: 43,
+            owner_id: params[0],
+            name: params[1],
+            description: params[2],
+            category: params[3],
+            condition: params[4],
+            listing_type: params[5],
+            price: params[6],
+            pickup_location: params[7],
+            image_url: params[8],
+            status: 'AVAILABLE',
+          },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+  const token = jwt.sign(
+    { id: 1, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const pngBytes = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+  ]);
+
+  const res = await request(app)
+    .post('/api/items')
+    .set('Authorization', `Bearer ${token}`)
+    .field('name', 'Engineering Textbook')
+    .field('description', 'Clean copy with no markings')
+    .field('category', 'Books')
+    .field('condition', 'Like New')
+    .field('listingType', 'SELL')
+    .field('price', '250')
+    .field('pickupLocation', 'Central Library')
+    .attach('image', pngBytes, { filename: 'book.png', contentType: 'image/png' });
+
+  assert.equal(res.status, 201);
+  assert.ok(res.body.item.image_url.startsWith('/uploads/'));
+  assert.equal(res.body.item.price, 250);
+
+  const uploadedFilename = path.basename(res.body.item.image_url);
+  try {
+    const staticRes = await request(app).get(res.body.item.image_url);
+    assert.equal(staticRes.status, 200);
+  } finally {
+    await fs.unlink(path.join(uploadsDir, uploadedFilename)).catch(() => {});
+  }
+
+  const badFileRes = await request(app)
+    .post('/api/items')
+    .set('Authorization', `Bearer ${token}`)
+    .field('name', 'Text File')
+    .field('description', 'Should fail file filter')
+    .field('category', 'Other')
+    .field('condition', 'Good')
+    .field('listingType', 'DONATE')
+    .field('pickupLocation', 'Block C')
+    .attach('image', Buffer.from('not an image'), { filename: 'test.txt', contentType: 'text/plain' });
+
+  assert.equal(badFileRes.status, 400);
 });

@@ -9,6 +9,7 @@ import { createRequestsRouter } from './routes/requests.js';
 import { createExchangesRouter } from './routes/exchanges.js';
 import { createAdminRouter } from './routes/admin.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { uploadsDir } from './middleware/upload.js';
 
 export function createApp(pool) {
   const app = express();
@@ -21,6 +22,7 @@ export function createApp(pool) {
     })
   );
   app.use(express.json());
+  app.use('/uploads', express.static(uploadsDir));
 
   app.use('/api/health', createHealthRouter(pool));
   app.use('/api/auth', createAuthRouter(pool));
