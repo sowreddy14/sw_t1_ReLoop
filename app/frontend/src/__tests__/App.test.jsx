@@ -375,4 +375,90 @@ describe('ReLoop Frontend (Landing, Auth, Marketplace & Dashboards)', () => {
       expect(client.delete).toHaveBeenCalledWith('/admin/items/77');
     });
   });
+
+  it('validates image file uploads and supports preview and removal in ItemForm', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-token-123');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: studentUser } });
+      return Promise.resolve({ data: {} });
+    });
+
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-preview');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      renderAt('/items/new');
+      expect(
+        await screen.findByRole('heading', { name: /List a hostel essential/i })
+      ).toBeInTheDocument();
+
+      const fileInput = screen.getByLabelText(/Upload item image/i);
+
+      // Invalid file type
+      const pdfFile = new File(['hello'], 'notes.pdf', { type: 'application/pdf' });
+      fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+      expect(await screen.findByRole('alert')).toHaveTextContent(/Unsupported file type/i);
+
+      // Oversized file (> 5 MB)
+      const largeFile = new File([new Uint8Array(6 * 1024 * 1024)], 'big.png', {
+        type: 'image/png',
+      });
+      fireEvent.change(fileInput, { target: { files: [largeFile] } });
+      expect(await screen.findByRole('alert')).toHaveTextContent(/5 MB or smaller/i);
+
+      // Valid PNG file
+      const validFile = new File(['pngdata'], 'lamp.png', { type: 'image/png' });
+      fireEvent.change(fileInput, { target: { files: [validFile] } });
+
+      expect(await screen.findByText('lamp.png')).toBeInTheDocument();
+      expect(screen.getByAltText(/Preview of lamp\.png/i)).toHaveAttribute(
+        'src',
+        'blob:mock-preview'
+      );
+
+      // Remove photo
+      fireEvent.click(screen.getByRole('button', { name: /Remove/i }));
+      expect(screen.queryByText('lamp.png')).not.toBeInTheDocument();
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it('validates image URL format and shows live URL preview in ItemForm', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-token-123');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: studentUser } });
+      return Promise.resolve({ data: {} });
+    });
+
+    renderAt('/items/new');
+    expect(
+      await screen.findByRole('heading', { name: /List a hostel essential/i })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Image URL/i }));
+
+    fireEvent.change(screen.getByLabelText(/Item name/i), { target: { value: 'Study Lamp' } });
+    fireEvent.change(screen.getByLabelText(/Description/i), {
+      target: { value: 'Warm light study lamp.' },
+    });
+    fireEvent.change(screen.getByLabelText(/Pickup location/i), { target: { value: 'Block B' } });
+    fireEvent.change(screen.getByLabelText(/Image URL/i), { target: { value: 'not-a-url' } });
+    fireEvent.click(screen.getByRole('button', { name: /Publish listing/i }));
+
+    expect(
+      await screen.findByText(/Please enter a valid http:\/\/ or https:\/\/ image URL/i)
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Image URL/i), {
+      target: { value: 'https://example.com/lamp.jpg' },
+    });
+    expect(await screen.findByAltText(/Listing photo preview/i)).toHaveAttribute(
+      'src',
+      'https://example.com/lamp.jpg'
+    );
+  });
 });
