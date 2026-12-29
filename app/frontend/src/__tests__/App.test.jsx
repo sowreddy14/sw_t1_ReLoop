@@ -461,4 +461,141 @@ describe('ReLoop Frontend (Landing, Auth, Marketplace & Dashboards)', () => {
       'https://example.com/lamp.jpg'
     );
   });
+
+  it('redirects unauthenticated visitors from /my-listings to /login', async () => {
+    renderAt('/my-listings');
+    expect(await screen.findByRole('heading', { name: /Sign in to ReLoop/i })).toBeInTheDocument();
+  });
+
+  it('loads My Listings, filters, edits via modal with validation, and deletes with confirmation', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-token-123');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: studentUser } });
+      if (url === '/items/my') {
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                id: 31,
+                owner_id: 1,
+                name: 'Physics Textbook',
+                description: 'First year physics book in neat condition.',
+                category: 'Textbooks',
+                condition: 'Good',
+                listing_type: 'DONATE',
+                price: 0,
+                pickup_location: 'Block A',
+                image_url: 'https://example.com/physics.jpg',
+                status: 'AVAILABLE',
+                created_at: '2026-12-23T00:00:00.000Z',
+              },
+              {
+                id: 32,
+                owner_id: 1,
+                name: 'Electric Kettle',
+                description: 'Works well, 1.5L capacity.',
+                category: 'Room Essentials',
+                condition: 'Like New',
+                listing_type: 'SELL',
+                price: 400,
+                pickup_location: 'Block C',
+                image_url: null,
+                status: 'RESERVED',
+                created_at: '2026-12-24T00:00:00.000Z',
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    client.put.mockResolvedValueOnce({
+      data: {
+        item: {
+          id: 31,
+          owner_id: 1,
+          name: 'Physics Textbook Vol 2',
+          description: 'First year physics book in neat condition.',
+          category: 'Textbooks',
+          condition: 'Good',
+          listing_type: 'SELL',
+          price: 200,
+          pickup_location: 'Block B',
+          image_url: 'https://example.com/physics.jpg',
+          status: 'AVAILABLE',
+          created_at: '2026-12-23T00:00:00.000Z',
+        },
+      },
+    });
+    client.delete.mockResolvedValueOnce({ data: { message: 'Listing deleted' } });
+
+    renderAt('/my-listings');
+
+    expect(await screen.findByText('Physics Textbook')).toBeInTheDocument();
+    expect(screen.getByText('Electric Kettle')).toBeInTheDocument();
+
+    // Filter by RESERVED status card
+    fireEvent.click(screen.getByRole('button', { name: /Reserved/i }));
+    expect(screen.queryByText('Physics Textbook')).not.toBeInTheDocument();
+    expect(screen.getByText('Electric Kettle')).toBeInTheDocument();
+
+    // Reset back to All via status select
+    fireEvent.change(screen.getByLabelText(/Filter my listings by status/i), {
+      target: { value: 'ALL' },
+    });
+    expect(screen.getByText('Physics Textbook')).toBeInTheDocument();
+
+    // Open Edit modal on Physics Textbook
+    const editButtons = screen.getAllByRole('button', { name: /^Edit$/i });
+    fireEvent.click(editButtons[0]);
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+
+    // Switch to SELL with price 0 to verify validation
+    fireEvent.click(screen.getByRole('button', { name: /SELL \(Fixed\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/i }));
+    expect(
+      await screen.findByText(/Selling listings require a price greater than 0/i)
+    ).toBeInTheDocument();
+
+    // Fill valid values and save
+    fireEvent.change(screen.getByLabelText(/Item name/i), {
+      target: { value: 'Physics Textbook Vol 2' },
+    });
+    fireEvent.change(screen.getByLabelText(/Price/i), { target: { value: '200' } });
+    fireEvent.change(screen.getByLabelText(/Pickup location/i), { target: { value: 'Block B' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/i }));
+
+    await waitFor(() => {
+      expect(client.put).toHaveBeenCalledWith('/items/31', {
+        name: 'Physics Textbook Vol 2',
+        description: 'First year physics book in neat condition.',
+        category: 'Textbooks',
+        condition: 'Good',
+        listingType: 'SELL',
+        price: 200,
+        pickupLocation: 'Block B',
+        imageUrl: 'https://example.com/physics.jpg',
+      });
+    });
+
+    expect(await screen.findByText('Physics Textbook Vol 2')).toBeInTheDocument();
+
+    // Open Delete confirmation modal and cancel first
+    const deleteButtons = screen.getAllByRole('button', { name: /^Delete$/i });
+    fireEvent.click(deleteButtons[0]);
+    expect(await screen.findByRole('heading', { name: /Delete listing\?/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
+    expect(screen.getByText('Physics Textbook Vol 2')).toBeInTheDocument();
+
+    // Open Delete confirmation modal again and confirm
+    fireEvent.click(screen.getAllByRole('button', { name: /^Delete$/i })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm delete/i }));
+
+    await waitFor(() => {
+      expect(client.delete).toHaveBeenCalledWith('/items/31');
+    });
+
+    expect(screen.queryByText('Physics Textbook Vol 2')).not.toBeInTheDocument();
+  });
 });

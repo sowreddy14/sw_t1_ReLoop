@@ -81,6 +81,12 @@ export default function Navbar() {
           {isAuthenticated ? (
             <>
               <Link
+                to="/my-listings"
+                className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-forest-50 hover:text-forest-900"
+              >
+                My Listings
+              </Link>
+              <Link
                 to="/items/new"
                 className="rounded-lg px-3 py-2 text-sm font-semibold text-forest-800 transition-colors hover:bg-forest-50"
               >
@@ -176,6 +182,13 @@ export default function Navbar() {
                   className="rounded-lg bg-forest-900 px-3 py-2.5 text-center text-sm font-semibold text-white"
                 >
                   + List an item
+                </Link>
+                <Link
+                  to="/my-listings"
+                  onClick={() => setMenuOpen(false)}
+                  className="rounded-lg border border-slate-300 px-3 py-2.5 text-center text-sm font-semibold text-slate-700"
+                >
+                  My Listings
                 </Link>
                 {user?.role === 'ADMIN' && (
                   <Link
