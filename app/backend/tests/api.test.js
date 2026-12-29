@@ -213,3 +213,193 @@ test('Admin routes reject STUDENT with 403 and allow ADMIN access', async () => 
     .set('Authorization', `Bearer ${adminToken}`);
   assert.equal(delRes.status, 200);
 });
+
+test('GET /api/items/my requires authentication and returns current user listings', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('FROM items WHERE owner_id = $1')) {
+      assert.equal(params[0], 7);
+      return {
+        rows: [
+          { id: 101, owner_id: 7, name: 'Study Lamp', status: 'AVAILABLE' },
+          { id: 102, owner_id: 7, name: 'Kettle', status: 'RESERVED' },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const unauth = await request(app).get('/api/items/my');
+  assert.equal(unauth.status, 401);
+
+  const token = jwt.sign(
+    { id: 7, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const res = await request(app)
+    .get('/api/items/my')
+    .set('Authorization', `Bearer ${token}`);
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.items.length, 2);
+  assert.equal(res.body.items[0].name, 'Study Lamp');
+});
+
+test('PUT /api/items/:id enforces ownership, validates payload, and updates listing', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('SELECT * FROM items WHERE id = $1')) {
+      if (params[0] === '999') return { rows: [] };
+      return {
+        rows: [
+          {
+            id: 10,
+            owner_id: 1,
+            name: 'Old Lamp',
+            description: 'Old description',
+            category: 'Electronics',
+            condition: 'Good',
+            listing_type: 'DONATE',
+            price: 0,
+            pickup_location: 'Block A',
+            image_url: 'https://example.com/old.jpg',
+          },
+        ],
+      };
+    }
+    if (sql.includes('UPDATE items')) {
+      return {
+        rows: [
+          {
+            id: 10,
+            owner_id: 1,
+            name: params[0],
+            description: params[1],
+            category: params[2],
+            condition: params[3],
+            listing_type: params[4],
+            price: params[5],
+            pickup_location: params[6],
+            image_url: params[7],
+          },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const ownerToken = jwt.sign(
+    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
+    getJwtSecret()
+  );
+  const otherToken = jwt.sign(
+    { id: 2, email: 'other@apollo.edu', name: 'Other', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const notFound = await request(app)
+    .put('/api/items/999')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({
+      name: 'Updated Lamp',
+      description: 'Updated description',
+      category: 'Electronics',
+      condition: 'Good',
+      listingType: 'DONATE',
+      pickupLocation: 'Block A',
+    });
+  assert.equal(notFound.status, 404);
+
+  const forbidden = await request(app)
+    .put('/api/items/10')
+    .set('Authorization', `Bearer ${otherToken}`)
+    .send({
+      name: 'Updated Lamp',
+      description: 'Updated description',
+      category: 'Electronics',
+      condition: 'Good',
+      listingType: 'DONATE',
+      pickupLocation: 'Block A',
+    });
+  assert.equal(forbidden.status, 403);
+
+  const invalid = await request(app)
+    .put('/api/items/10')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({
+      name: 'Updated Lamp',
+      description: 'Updated description',
+      category: 'Electronics',
+      condition: 'Good',
+      listingType: 'SELL',
+      price: 0,
+      pickupLocation: 'Block A',
+    });
+  assert.equal(invalid.status, 400);
+
+  const updated = await request(app)
+    .put('/api/items/10')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({
+      name: 'Updated Lamp',
+      description: 'Bright LED desk lamp',
+      category: 'Electronics',
+      condition: 'Like New',
+      listingType: 'SELL',
+      price: 150,
+      pickupLocation: 'Block B',
+    });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.item.name, 'Updated Lamp');
+  assert.equal(updated.body.item.price, 150);
+  assert.equal(updated.body.item.image_url, 'https://example.com/old.jpg');
+});
+
+test('DELETE /api/items/:id allows owner or admin and rejects others', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('SELECT * FROM items WHERE id = $1')) {
+      if (params[0] === '999') return { rows: [] };
+      return { rows: [{ id: 10, owner_id: 1, name: 'Desk Lamp' }] };
+    }
+    if (sql.includes('DELETE FROM items WHERE id = $1')) {
+      return { rows: [] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const ownerToken = jwt.sign(
+    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
+    getJwtSecret()
+  );
+  const otherToken = jwt.sign(
+    { id: 2, email: 'other@apollo.edu', name: 'Other', role: 'STUDENT' },
+    getJwtSecret()
+  );
+  const adminToken = jwt.sign(
+    { id: 99, email: 'admin@apollo.edu', name: 'Admin', role: 'ADMIN' },
+    getJwtSecret()
+  );
+
+  const notFound = await request(app)
+    .delete('/api/items/999')
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(notFound.status, 404);
+
+  const forbidden = await request(app)
+    .delete('/api/items/10')
+    .set('Authorization', `Bearer ${otherToken}`);
+  assert.equal(forbidden.status, 403);
+
+  const ownerDel = await request(app)
+    .delete('/api/items/10')
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(ownerDel.status, 200);
+  assert.equal(ownerDel.body.message, 'Listing deleted');
+
+  const adminDel = await request(app)
+    .delete('/api/items/10')
+    .set('Authorization', `Bearer ${adminToken}`);
+  assert.equal(adminDel.status, 200);
+});
