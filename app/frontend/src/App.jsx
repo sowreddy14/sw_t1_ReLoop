@@ -8,6 +8,7 @@ import Register from './pages/Register.jsx';
 import Marketplace from './pages/Marketplace.jsx';
 import ItemDetail from './pages/ItemDetail.jsx';
 import ItemForm from './pages/ItemForm.jsx';
+import MyListings from './pages/MyListings.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import AdminDashboard from './pages/AdminDashboard.jsx';
 import { useAuth } from './context/AuthContext.jsx';
@@ -53,6 +54,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <ItemForm />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/my-listings"
+            element={
+              <ProtectedRoute>
+                <MyListings />
               </ProtectedRoute>
             }
           />

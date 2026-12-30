@@ -276,12 +276,20 @@ export default function Dashboard() {
                   Manage items you have donated or listed for sale.
                 </p>
               </div>
-              <Link
-                to="/items/new"
-                className="rounded-xl bg-forest-900 px-4 py-2 text-xs font-semibold text-white hover:bg-forest-800"
-              >
-                + Add listing
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  to="/my-listings"
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Manage all &rarr;
+                </Link>
+                <Link
+                  to="/items/new"
+                  className="rounded-xl bg-forest-900 px-4 py-2 text-xs font-semibold text-white hover:bg-forest-800"
+                >
+                  + Add listing
+                </Link>
+              </div>
             </div>
 
             {data.myListings.length === 0 ? (

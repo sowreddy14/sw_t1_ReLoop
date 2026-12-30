@@ -64,6 +64,11 @@ export default function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/my-listings" className="hover:text-forest-800">
+                  My Listings
+                </Link>
+              </li>
+              <li>
                 <Link to="/dashboard" className="hover:text-forest-800">
                   Account Dashboard
                 </Link>
