@@ -11,6 +11,7 @@ const itemSchema = z
     listingType: z.enum(['DONATE', 'SELL']),
     price: z.coerce.number().min(0).optional().default(0),
     pickupLocation: z.string().trim().min(2, 'Pickup location is required').max(200),
+    college: z.string().trim().max(160).optional().nullable(),
     imageUrl: z.string().trim().max(500).optional().nullable(),
   })
   .superRefine((data, ctx) => {
@@ -28,7 +29,8 @@ export function createItemsRouter(pool) {
 
   router.get('/', async (req, res, next) => {
     try {
-      const { q, category, listingType, status = 'AVAILABLE' } = req.query;
+      const { q, category, listingType, listing_type, college, status = 'AVAILABLE' } = req.query;
+      const effectiveListingType = listingType || listing_type;
       const conditions = [];
       const params = [];
 
@@ -40,9 +42,15 @@ export function createItemsRouter(pool) {
         params.push(category);
         conditions.push(`i.category = $${params.length}`);
       }
-      if (listingType && (listingType === 'DONATE' || listingType === 'SELL')) {
-        params.push(listingType);
+      if (effectiveListingType && (effectiveListingType === 'DONATE' || effectiveListingType === 'SELL')) {
+        params.push(effectiveListingType);
         conditions.push(`i.listing_type = $${params.length}`);
+      }
+      if (college && college !== 'ALL' && college.trim()) {
+        params.push(`%${college.trim()}%`);
+        conditions.push(
+          `(COALESCE(i.college, '') ILIKE $${params.length} OR i.pickup_location ILIKE $${params.length} OR u.email ILIKE $${params.length})`
+        );
       }
       if (q && q.trim()) {
         params.push(`%${q.trim()}%`);
@@ -107,8 +115,8 @@ export function createItemsRouter(pool) {
 
       const result = await pool.query(
         `INSERT INTO items
-          (owner_id, name, description, category, condition, listing_type, price, pickup_location, image_url)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          (owner_id, name, description, category, condition, listing_type, price, pickup_location, college, image_url)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *`,
         [
           req.user.id,
@@ -119,6 +127,7 @@ export function createItemsRouter(pool) {
           data.listingType,
           finalPrice,
           data.pickupLocation,
+          data.college || null,
           data.imageUrl || null,
         ]
       );
@@ -151,8 +160,8 @@ export function createItemsRouter(pool) {
       const result = await pool.query(
         `UPDATE items
          SET name = $1, description = $2, category = $3, condition = $4,
-             listing_type = $5, price = $6, pickup_location = $7, image_url = $8, updated_at = NOW()
-         WHERE id = $9
+             listing_type = $5, price = $6, pickup_location = $7, college = $8, image_url = $9, updated_at = NOW()
+         WHERE id = $10
          RETURNING *`,
         [
           data.name,
@@ -162,6 +171,7 @@ export function createItemsRouter(pool) {
           data.listingType,
           finalPrice,
           data.pickupLocation,
+          data.college !== undefined ? data.college : item.college,
           data.imageUrl !== undefined ? data.imageUrl : item.image_url,
           req.params.id,
         ]
