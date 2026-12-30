@@ -280,7 +280,8 @@ test('PUT /api/items/:id enforces ownership, validates payload, and updates list
             listing_type: params[4],
             price: params[5],
             pickup_location: params[6],
-            image_url: params[7],
+            college: params[7],
+            image_url: params[8],
           },
         ],
       };
@@ -402,4 +403,75 @@ test('DELETE /api/items/:id allows owner or admin and rejects others', async () 
     .delete('/api/items/10')
     .set('Authorization', `Bearer ${adminToken}`);
   assert.equal(adminDel.status, 200);
+});
+
+test('GET /api/items supports default listing, keyword search, category, listingType, and college filters', async () => {
+  const captured = [];
+  const pool = createMockPool(async (sql, params) => {
+    captured.push({ sql, params });
+    return {
+      rows: [
+        {
+          id: 1,
+          name: 'Calculus Textbook',
+          category: 'Books',
+          listing_type: 'DONATE',
+          college: 'Apollo University',
+          status: 'AVAILABLE',
+          owner_name: 'Alice',
+          owner_email: 'alice@apollo.edu',
+        },
+      ],
+    };
+  });
+  const app = createApp(pool);
+
+  const allRes = await request(app).get('/api/items');
+  assert.equal(allRes.status, 200);
+  assert.equal(allRes.body.items.length, 1);
+  assert.deepEqual(captured[0].params, ['AVAILABLE']);
+
+  const filteredRes = await request(app).get(
+    '/api/items?q=calculus&category=Books&listingType=DONATE&college=Apollo'
+  );
+  assert.equal(filteredRes.status, 200);
+  assert.equal(filteredRes.body.items.length, 1);
+
+  const { sql, params } = captured[1];
+  assert.ok(sql.includes('i.status = $1'));
+  assert.ok(sql.includes('i.category = $2'));
+  assert.ok(sql.includes('i.listing_type = $3'));
+  assert.ok(sql.includes('COALESCE(i.college'));
+  assert.ok(sql.includes('i.name ILIKE $5 OR i.description ILIKE $5'));
+  assert.deepEqual(params, ['AVAILABLE', 'Books', 'DONATE', '%Apollo%', '%calculus%']);
+});
+
+test('GET /api/items/:id returns item details or 404 when missing', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('WHERE i.id = $1')) {
+      if (params[0] === '404') return { rows: [] };
+      return {
+        rows: [
+          {
+            id: 55,
+            name: 'Study Table',
+            owner_name: 'Bob',
+            owner_email: 'bob@apollo.edu',
+            status: 'AVAILABLE',
+          },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const found = await request(app).get('/api/items/55');
+  assert.equal(found.status, 200);
+  assert.equal(found.body.item.id, 55);
+  assert.equal(found.body.item.owner_name, 'Bob');
+
+  const missing = await request(app).get('/api/items/404');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error, 'Item not found');
 });

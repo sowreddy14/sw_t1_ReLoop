@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS items (
   listing_type VARCHAR(10) NOT NULL CHECK (listing_type IN ('DONATE', 'SELL')),
   price NUMERIC(10, 2) NOT NULL DEFAULT 0,
   pickup_location VARCHAR(200) NOT NULL,
+  college VARCHAR(160),
   image_url VARCHAR(500),
   status VARCHAR(20) NOT NULL DEFAULT 'AVAILABLE' CHECK (status IN ('AVAILABLE', 'RESERVED', 'COMPLETED')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_active_request
   ON requests (item_id, requester_id)
   WHERE status = 'PENDING';
+
+ALTER TABLE items ADD COLUMN IF NOT EXISTS college VARCHAR(160);
 
 CREATE TABLE IF NOT EXISTS exchanges (
   id SERIAL PRIMARY KEY,
