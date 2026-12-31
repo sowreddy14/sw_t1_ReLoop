@@ -1,88 +1,80 @@
-import express from 'express';
-import helmet from 'helmet';
-import cors from 'cors';
-import { authenticate } from './middleware/auth.js';
-import { createHealthRouter } from './routes/health.js';
-import { createAuthRouter } from './routes/auth.js';
-import { createItemsRouter } from './routes/items.js';
-import { createRequestsRouter } from './routes/requests.js';
-import { createExchangesRouter } from './routes/exchanges.js';
-import { createAdminRouter } from './routes/admin.js';
-import { errorHandler } from './middleware/errorHandler.js';
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const env = require('./config/env');
+const AppError = require('./utils/AppError');
+const { ensureUploadDir } = require('./middleware/upload');
+const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 
-export function createApp(pool) {
-  const app = express();
+const healthRoutes = require('./routes/healthRoutes');
+const authRoutes = require('./routes/authRoutes');
+const userRoutes = require('./routes/userRoutes');
+const itemRoutes = require('./routes/itemRoutes');
+const requestRoutes = require('./routes/requestRoutes');
+const chatRoutes = require('./routes/chatRoutes');
+const exchangeRoutes = require('./routes/exchangeRoutes');
+const adminRoutes = require('./routes/adminRoutes');
 
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-  app.use(
-    cors({
-      origin: process.env.CORS_ORIGIN || '*',
-      credentials: true,
-    })
-  );
-  app.use(express.json());
+const app = express();
 
-  app.use('/api/health', createHealthRouter(pool));
-  app.use('/api/auth', createAuthRouter(pool));
-  app.use('/api/items', createItemsRouter(pool));
-  app.use('/api/requests', createRequestsRouter(pool));
-  app.use('/api/exchanges', createExchangesRouter(pool));
-  app.use('/api/admin', createAdminRouter(pool));
+// Ensure upload directory exists for local and future volume-mounted deployments
+ensureUploadDir();
 
-  // Unified Student Dashboard summary endpoint
-  app.get('/api/dashboard', authenticate, async (req, res, next) => {
-    try {
-      const userId = req.user.id;
-      const [myListings, incomingRequests, myRequests, myExchanges] = await Promise.all([
-        pool.query('SELECT * FROM items WHERE owner_id = $1 ORDER BY created_at DESC', [userId]),
-        pool.query(
-          `SELECT r.*, i.name AS item_name, i.listing_type, i.price, i.status AS item_status,
-                  u.name AS requester_name, u.email AS requester_email
-           FROM requests r
-           JOIN items i ON i.id = r.item_id
-           JOIN users u ON u.id = r.requester_id
-           WHERE i.owner_id = $1
-           ORDER BY r.created_at DESC`,
-          [userId]
-        ),
-        pool.query(
-          `SELECT r.*, i.name AS item_name, i.listing_type, i.price, i.status AS item_status,
-                  u.name AS owner_name
-           FROM requests r
-           JOIN items i ON i.id = r.item_id
-           JOIN users u ON u.id = i.owner_id
-           WHERE r.requester_id = $1
-           ORDER BY r.created_at DESC`,
-          [userId]
-        ),
-        pool.query(
-          `SELECT e.*, i.name AS item_name, i.listing_type, i.price, i.pickup_location,
-                  owner.name AS owner_name, requester.name AS requester_name
-           FROM exchanges e
-           JOIN items i ON i.id = e.item_id
-           JOIN users owner ON owner.id = e.owner_id
-           JOIN users requester ON requester.id = e.requester_id
-           WHERE e.owner_id = $1 OR e.requester_id = $1
-           ORDER BY e.created_at DESC`,
-          [userId]
-        ),
-      ]);
+// Security headers (allow cross-origin image display from the frontend origin)
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
 
-      return res.status(200).json({
-        myListings: myListings.rows,
-        incomingRequests: incomingRequests.rows,
-        myRequests: myRequests.rows,
-        myExchanges: myExchanges.rows,
-      });
-    } catch (err) {
-      return next(err);
-    }
-  });
+// CORS configuration
+const allowedOrigins = env.frontendUrl
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
-  app.use((_req, res) => {
-    res.status(404).json({ error: 'Route not found' });
-  });
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow server-to-server / Bruno / curl requests with no Origin header
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new AppError(403, `Origin ${origin} not allowed by CORS`));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
 
-  app.use(errorHandler);
-  return app;
-}
+// Body parsing
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// Safe static serving of uploaded images
+app.use(
+  '/uploads',
+  express.static(env.uploadDir, {
+    dotfiles: 'deny',
+    index: false,
+    fallthrough: true,
+    maxAge: '1d',
+  })
+);
+
+// API Routes
+app.use('/api/health', healthRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/items', itemRoutes);
+app.use('/api/requests', requestRoutes);
+app.use('/api/chats', chatRoutes);
+app.use('/api/exchanges', exchangeRoutes);
+app.use('/api/admin', adminRoutes);
+
+// 404 & global error handling
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+module.exports = app;

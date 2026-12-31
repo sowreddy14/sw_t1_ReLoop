@@ -1,236 +1,485 @@
-import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext.jsx';
-import { CloseIcon, MenuIcon, ReLoopMark } from './Icons.jsx';
-
-const NAV_LINKS = [
-  { label: 'Marketplace', to: '/marketplace' },
-  { label: 'How It Works', href: '/#how-it-works' },
-  { label: 'Features', href: '/#features' },
-  { label: 'Architecture', href: '/#architecture' },
-];
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Recycle,
+  Menu,
+  X,
+  MessageSquare,
+  ShieldCheck,
+  User,
+  LogOut,
+  ChevronDown,
+  Home,
+  Compass,
+  HelpCircle,
+  Sparkles,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { chatsAPI } from '../services/endpoints';
 
 export default function Navbar() {
-  const { isAuthenticated, user, logout } = useAuth();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const location = useLocation();
+  const { isAuthenticated, isAdmin, user, logout } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const profileRef = useRef(null);
 
-  const handleLogout = async () => {
-    setMenuOpen(false);
-    await logout();
-    navigate('/');
+  useEffect(() => {
+  setProfileOpen(false);
+  setMobileOpen(false);
+  }, [location.pathname, location.hash]);
+
+  useEffect(() => {
+  if (!profileOpen) return undefined;
+  const handleClickOutside = (e) => {
+  if (profileRef.current && !profileRef.current.contains(e.target)) {
+  setProfileOpen(false);
+      }
+    };
+  const handleEscape = (e) => {
+  if (e.key === 'Escape') setProfileOpen(false);
+    };
+  document.addEventListener('mousedown', handleClickOutside);
+  document.addEventListener('keydown', handleEscape);
+  return () => {
+  document.removeEventListener('mousedown', handleClickOutside);
+  document.removeEventListener('keydown', handleEscape);
+    };
+  }, [profileOpen]);
+
+  const userInitial = user?.name?.trim()?.charAt(0)?.toUpperCase() || 'U';
+
+  const fetchUnreadCount = useCallback(async () => {
+  if (!isAuthenticated || isAdmin) {
+  setUnreadCount(0);
+  return;
+    }
+  try {
+  const res = await chatsAPI.list();
+  const convos = res.data?.conversations || [];
+  const total = convos.reduce((sum, c) => sum + Number(c.unread_count || 0), 0);
+  setUnreadCount(total);
+    } catch {
+  // Silently ignore background polling errors in navbar
+    }
+  }, [isAuthenticated, isAdmin]);
+
+  useEffect(() => {
+  fetchUnreadCount();
+  if (!isAuthenticated || isAdmin) return undefined;
+
+  const interval = setInterval(() => {
+  if (document.visibilityState === 'visible') {
+  fetchUnreadCount();
+      }
+    }, 10000);
+
+  const handleUnreadUpdate = (event) => {
+  if (typeof event.detail?.totalUnread === 'number') {
+  setUnreadCount(event.detail.totalUnread);
+      } else {
+  fetchUnreadCount();
+      }
+    };
+
+  window.addEventListener('reloop:unread-updated', handleUnreadUpdate);
+  return () => {
+  clearInterval(interval);
+  window.removeEventListener('reloop:unread-updated', handleUnreadUpdate);
+    };
+  }, [isAuthenticated, isAdmin, fetchUnreadCount]);
+
+  const badgeLabel = unreadCount > 99 ? '99+': String(unreadCount);
+
+  const handleLogout = () => {
+  logout();
+  setMobileOpen(false);
+  setProfileOpen(false);
+  toast.info('You have been logged out.');
+  navigate('/');
   };
 
-  const handleAnchorClick = (e, href) => {
-    setMenuOpen(false);
-    if (location.pathname === '/' && href.startsWith('/#')) {
+  const isStudent = isAuthenticated && !isAdmin;
+
+  const handleBrowseItemsClick = (e) => {
+    setMobileOpen(false);
+    if (!isStudent && location.pathname === '/') {
       e.preventDefault();
-      const targetId = href.slice(2);
-      const el = document.getElementById(targetId);
+      navigate('/#recently-listed', { replace: true });
+      const el = document.getElementById('recently-listed');
       if (el) {
         el.scrollIntoView({ behavior: 'smooth' });
       }
     }
   };
 
+  const handleWhyReLoopClick = (e) => {
+  e.preventDefault();
+  setMobileOpen(false);
+  if (location.pathname === '/') {
+  navigate('/#why-reloop', { replace: true });
+  const el = document.getElementById('why-reloop');
+  if (el) {
+  el.scrollIntoView({ behavior: 'smooth'});
+  return;
+      }
+    }
+  navigate('/#why-reloop');
+  };
+
+  const handleHowItWorksClick = (e) => {
+  e.preventDefault();
+  setMobileOpen(false);
+  if (location.pathname === '/') {
+  navigate('/#how-it-works', { replace: true });
+  const el = document.getElementById('how-it-works');
+  if (el) {
+  el.scrollIntoView({ behavior: 'smooth'});
+  return;
+      }
+    }
+  navigate('/#how-it-works');
+  };
+
+  const isHomeActive =
+  location.pathname === '/'&&
+  location.hash !== '#how-it-works'&&
+  location.hash !== '#recently-listed'&&
+  location.hash !== '#why-reloop';
+  const isBrowseActive =
+  location.pathname === '/marketplace'||
+  (location.pathname === '/'&& location.hash === '#recently-listed');
+  const isWhyReLoopActive = location.pathname === '/'&& location.hash === '#why-reloop';
+  const isHowItWorksActive = location.pathname === '/'&& location.hash === '#how-it-works';
+
+  const linkStyle = (active) =>
+    `relative inline-flex items-center gap-1.5 whitespace-nowrap px-3 py-2 text-sm transition duration-200 after:absolute after:bottom-0 after:left-2.5 after:right-2.5 after:h-0.5 after:rounded-full after:transition-all after:duration-200 ${
+  active
+        ? 'font-semibold text-primary-text after:bg-primary after:opacity-100'
+        : 'font-medium text-muted after:bg-transparent after:opacity-0 hover:text-ink'
+    }`;
+
+  const navLinkClass = ({ isActive }) => linkStyle(isActive);
+
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-canvas/90 backdrop-blur-md">
-      <nav
-        aria-label="Primary navigation"
-        className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6 lg:px-8"
-      >
+    <header className="sticky top-0 z-40 border-b border-line bg-navbar/95 backdrop-blur-md transition-colors duration-200">
+      <div className="relative mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        {/* Brand */}
         <Link
-          to="/"
-          onClick={() => setMenuOpen(false)}
-          className="flex items-center gap-2.5 rounded-lg text-ink transition-opacity hover:opacity-90"
+          to={isStudent ? '/dashboard' : '/'}
+          className="group flex shrink-0 items-center gap-2.5"
+          onClick={() => setMobileOpen(false)}
         >
-          <ReLoopMark className="h-8 w-8 shrink-0" />
-          <div className="flex items-baseline gap-2">
-            <span className="text-lg font-bold tracking-tight text-forest-950">ReLoop</span>
-            <span className="hidden rounded-full bg-forest-50 px-2 py-0.5 text-[11px] font-semibold text-forest-800 ring-1 ring-inset ring-forest-200 sm:inline-block">
-              v2.0
-            </span>
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-white shadow-btn-primary transition duration-200 group-hover:bg-primary-hover">
+            <Recycle className="h-[18px] w-[18px]" />
           </div>
+          <span className="font-display text-lg font-bold tracking-tight text-ink">ReLoop</span>
         </Link>
 
-        <div className="hidden items-center gap-7 md:flex">
-          {NAV_LINKS.map((item) =>
-            item.to ? (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="text-sm font-medium text-slate-600 transition-colors hover:text-forest-800"
-              >
-                {item.label}
-              </Link>
-            ) : (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={(e) => handleAnchorClick(e, item.href)}
-                className="text-sm font-medium text-slate-600 transition-colors hover:text-forest-800"
-              >
-                {item.label}
-              </a>
-            )
-          )}
-        </div>
-
-        <div className="hidden items-center gap-3 md:flex">
-          {isAuthenticated ? (
+        {/* Centered Desktop Navigation */}
+        <nav
+          className="hidden items-center gap-0.5 lg:flex"
+          aria-label="Main navigation"
+        >
+          {isStudent ? (
             <>
-              <Link
-                to="/my-listings"
-                className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-forest-50 hover:text-forest-900"
-              >
-                My Listings
-              </Link>
-              <Link
-                to="/items/new"
-                className="rounded-lg px-3 py-2 text-sm font-semibold text-forest-800 transition-colors hover:bg-forest-50"
-              >
-                + List item
-              </Link>
-              {user?.role === 'ADMIN' && (
-                <Link
-                  to="/admin"
-                  className="rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-forest-50 hover:text-forest-900"
-                >
-                  Admin
-                </Link>
-              )}
-              <Link
-                to="/dashboard"
-                className="rounded-lg px-3.5 py-2 text-sm font-semibold text-forest-900 transition-colors hover:bg-forest-50"
-              >
-                {user?.name?.split(' ')[0] || 'Dashboard'}
-              </Link>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:bg-slate-50"
-              >
-                Sign out
-              </button>
+              <NavLink to="/dashboard" className={navLinkClass}>
+                Home
+              </NavLink>
+              <NavLink to="/marketplace" className={navLinkClass}>
+                Browse Items
+              </NavLink>
+              <NavLink to="/messages" className={navLinkClass}>
+                <span>Messages</span>
+                {unreadCount > 0 && (
+                  <span
+                    className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-bold leading-none text-white shadow-sm"
+                    aria-label={`${unreadCount} unread ${
+                      unreadCount === 1 ? 'message' : 'messages'
+                    }`}
+                  >
+                    {badgeLabel}
+                  </span>
+                )}
+              </NavLink>
             </>
           ) : (
             <>
-              <Link
-                to="/login"
-                className="rounded-lg px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-forest-50 hover:text-forest-900"
-              >
-                Sign in
+              <Link to="/" className={linkStyle(isHomeActive)}>
+                Home
               </Link>
-              <Link
-                to="/register"
-                className="rounded-lg bg-forest-900 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-forest-800"
+
+              <NavLink
+                to="/marketplace"
+                onClick={handleBrowseItemsClick}
+                className={() => linkStyle(isBrowseActive)}
               >
-                Get started
+                Browse Items
+              </NavLink>
+
+              {location.pathname === '/' && (
+                <a
+                  href="/#why-reloop"
+                  onClick={handleWhyReLoopClick}
+                  className={linkStyle(isWhyReLoopActive)}
+                >
+                  Why ReLoop
+                </a>
+              )}
+
+              <a
+                href="/#how-it-works"
+                onClick={handleHowItWorksClick}
+                className={linkStyle(isHowItWorksActive)}
+              >
+                How It Works
+              </a>
+
+              {isAuthenticated && isAdmin && (
+                <NavLink to="/admin" className={navLinkClass}>
+                  Admin
+                </NavLink>
+              )}
+            </>
+          )}
+        </nav>
+
+        {/* Right side: Auth actions */}
+        <div className="hidden items-center gap-2 lg:flex">
+          {isAuthenticated ? (
+            <div className="flex items-center gap-2">
+              <div className="relative" ref={profileRef}>
+                <button
+                  type="button"
+                  onClick={() => setProfileOpen((prev) => !prev)}
+                  aria-haspopup="menu"
+                  aria-expanded={profileOpen}
+                  className="inline-flex items-center gap-2 rounded-xl border border-line bg-card py-1.5 pl-1.5 pr-2.5 text-sm font-medium text-ink shadow-sm transition duration-200 hover:border-primary/45 hover:bg-surface focus:outline-none focus:ring-2 focus:ring-primary/30"
+                >
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-xs font-bold text-primary-text">
+                    {userInitial}
+                  </span>
+                  <span className="max-w-[110px] truncate">{user?.name}</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-muted transition-transform duration-200 ${
+                      profileOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {profileOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 overflow-hidden rounded-2xl border border-line bg-card shadow-card-hover"
+                  >
+                    <div className="border-b border-line bg-surface/50 px-4 py-3">
+                      <p className="truncate text-sm font-bold text-ink">{user?.name}</p>
+                      <p className="truncate text-xs text-muted">{user?.email}</p>
+                    </div>
+                    <div className="p-1.5">
+                      <Link
+                        to="/profile"
+                        role="menuitem"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-ink transition hover:bg-surface"
+                      >
+                        <User className="h-4 w-4 text-primary-text" />
+                        My Profile
+                      </Link>
+                      {isAdmin && (
+                        <Link
+                          to="/admin"
+                          role="menuitem"
+                          onClick={() => setProfileOpen(false)}
+                          className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium text-ink transition hover:bg-surface"
+                        >
+                          <ShieldCheck className="h-4 w-4 text-primary-text" />
+                          Admin Panel
+                        </Link>
+                      )}
+                      <div className="my-1 border-t border-line" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleLogout}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-red-600 transition hover:bg-red-500/10"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        Log out
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Log out"
+                aria-label="Log out"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-card text-muted shadow-sm transition duration-200 hover:border-red-300 hover:bg-red-50 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500/30"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <Link to="/login" className="btn-ghost px-3.5 py-2">
+  Login
+              </Link>
+              <Link to="/register" className="btn-primary px-4 py-2 text-sm">
+  Signup
               </Link>
             </>
           )}
         </div>
 
-        <button
-          type="button"
-          className="inline-flex items-center justify-center rounded-lg p-2 text-slate-700 hover:bg-slate-100 md:hidden"
-          aria-expanded={menuOpen}
-          aria-controls="mobile-nav-menu"
-          aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          onClick={() => setMenuOpen((prev) => !prev)}
-        >
-          {menuOpen ? <CloseIcon /> : <MenuIcon />}
-        </button>
-      </nav>
-
-      {menuOpen && (
-        <div
-          id="mobile-nav-menu"
-          className="border-t border-slate-200 bg-white px-4 pb-5 pt-3 shadow-lg md:hidden"
-        >
-          <div className="flex flex-col gap-1">
-            {NAV_LINKS.map((item) =>
-              item.to ? (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-forest-50 hover:text-forest-900"
-                >
-                  {item.label}
-                </Link>
-              ) : (
-                <a
-                  key={item.href}
-                  href={item.href}
-                  onClick={(e) => handleAnchorClick(e, item.href)}
-                  className="rounded-lg px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-forest-50 hover:text-forest-900"
-                >
-                  {item.label}
-                </a>
-              )
+        {/* Mobile / Tablet Controls */}
+        <div className="flex items-center gap-2 lg:hidden">
+          <button
+  type="button"
+  className="relative inline-flex items-center justify-center rounded-xl p-2 text-muted hover:bg-surface hover:text-ink"
+  onClick={() => setMobileOpen((prev) => !prev)}
+  aria-label="Toggle navigation menu"
+  aria-expanded={mobileOpen}
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            {!mobileOpen && unreadCount > 0 && (
+              <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold leading-none text-white">
+                {badgeLabel}
+              </span>
             )}
-          </div>
+          </button>
+        </div>
+      </div>
 
-          <div className="mt-4 flex flex-col gap-2 border-t border-slate-100 pt-4">
-            {isAuthenticated ? (
+      {/* Mobile / Tablet Drawer */}
+      {mobileOpen && (
+        <div className="border-t border-line bg-navbar px-4 pb-4 pt-2 lg:hidden">
+          <div className="flex flex-col gap-1">
+            {isStudent ? (
               <>
-                <Link
-                  to="/items/new"
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-lg bg-forest-900 px-3 py-2.5 text-center text-sm font-semibold text-white"
-                >
-                  + List an item
-                </Link>
-                <Link
-                  to="/my-listings"
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-lg border border-slate-300 px-3 py-2.5 text-center text-sm font-semibold text-slate-700"
-                >
-                  My Listings
-                </Link>
-                {user?.role === 'ADMIN' && (
-                  <Link
-                    to="/admin"
-                    onClick={() => setMenuOpen(false)}
-                    className="rounded-lg border border-slate-300 px-3 py-2.5 text-center text-sm font-semibold text-slate-700"
-                  >
-                    Admin Panel
-                  </Link>
-                )}
-                <Link
+                <NavLink
                   to="/dashboard"
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-lg bg-forest-50 px-3 py-2.5 text-center text-sm font-semibold text-forest-900"
+                  className={navLinkClass}
+                  onClick={() => setMobileOpen(false)}
                 >
-                  Dashboard ({user?.name})
-                </Link>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="rounded-lg border border-slate-300 px-3 py-2.5 text-center text-sm font-semibold text-slate-700"
+                  <Home className="h-4 w-4" />
+                  Home
+                </NavLink>
+                <NavLink
+                  to="/marketplace"
+                  className={navLinkClass}
+                  onClick={() => setMobileOpen(false)}
                 >
-                  Sign out
-                </button>
+                  <Compass className="h-4 w-4" />
+                  Browse Items
+                </NavLink>
+                <NavLink
+                  to="/messages"
+                  className={navLinkClass}
+                  onClick={() => setMobileOpen(false)}
+                >
+                  <MessageSquare className="h-4 w-4" />
+                  <span>Messages</span>
+                  {unreadCount > 0 && (
+                    <span className="ml-auto inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-bold leading-none text-white">
+                      {badgeLabel}
+                    </span>
+                  )}
+                </NavLink>
               </>
             ) : (
               <>
                 <Link
-                  to="/login"
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-lg border border-slate-300 px-3 py-2.5 text-center text-sm font-semibold text-slate-700"
+                  to="/"
+                  className={linkStyle(isHomeActive)}
+                  onClick={() => setMobileOpen(false)}
                 >
-                  Sign in
+                  <Home className="h-4 w-4" />
+                  Home
+                </Link>
+
+                <NavLink
+                  to="/marketplace"
+                  className={() => linkStyle(isBrowseActive)}
+                  onClick={handleBrowseItemsClick}
+                >
+                  <Compass className="h-4 w-4" />
+                  Browse Items
+                </NavLink>
+
+                {location.pathname === '/' && (
+                  <a
+                    href="/#why-reloop"
+                    onClick={handleWhyReLoopClick}
+                    className={linkStyle(isWhyReLoopActive)}
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Why ReLoop
+                  </a>
+                )}
+
+                <a
+                  href="/#how-it-works"
+                  onClick={handleHowItWorksClick}
+                  className={linkStyle(isHowItWorksActive)}
+                >
+                  <HelpCircle className="h-4 w-4" />
+                  How It Works
+                </a>
+
+                {isAuthenticated && isAdmin && (
+                  <NavLink to="/admin" className={navLinkClass} onClick={() => setMobileOpen(false)}>
+                    <ShieldCheck className="h-4 w-4" />
+                    Admin Panel
+                  </NavLink>
+                )}
+              </>
+            )}
+
+            <div className="my-2 border-t border-line" />
+
+            {isAuthenticated ? (
+              <>
+                <NavLink
+  to="/profile"
+  className={navLinkClass}
+  onClick={() => setMobileOpen(false)}
+                >
+                  <User className="h-4 w-4" />
+                  {user?.name} ({user?.role})
+                </NavLink>
+                <button
+  type="button"
+  onClick={handleLogout}
+  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-red-600 hover:bg-red-500/10"
+                >
+                  <LogOut className="h-4 w-4" />
+  Log out
+                </button>
+              </>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <Link
+  to="/login"
+  className="btn-secondary w-full py-2"
+  onClick={() => setMobileOpen(false)}
+                >
+  Login
                 </Link>
                 <Link
-                  to="/register"
-                  onClick={() => setMenuOpen(false)}
-                  className="rounded-lg bg-forest-900 px-3 py-2.5 text-center text-sm font-semibold text-white"
+  to="/register"
+  className="btn-primary w-full py-2"
+  onClick={() => setMobileOpen(false)}
                 >
-                  Get started
+  Signup
                 </Link>
-              </>
+              </div>
             )}
           </div>
         </div>

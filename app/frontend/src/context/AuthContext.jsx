@@ -1,60 +1,78 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import client, { TOKEN_STORAGE_KEY } from '../api/client.js';
+import { authAPI } from '../services/endpoints';
 
 const AuthContext = createContext(null);
 
+const TOKEN_KEY = 'reloop_token';
+const USER_KEY = 'reloop_user';
+
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY));
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
+  const [user, setUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem(USER_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY));
+  const [loading, setLoading] = useState(Boolean(localStorage.getItem(TOKEN_KEY)));
 
   const persistSession = useCallback((nextToken, nextUser) => {
-    localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
     setToken(nextToken);
     setUser(nextUser);
+    localStorage.setItem(TOKEN_KEY, nextToken);
+    localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
   }, []);
 
   const clearSession = useCallback(() => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken(null);
     setUser(null);
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
   }, []);
 
   useEffect(() => {
+    const handleUnauthorized = () => {
+      clearSession();
+    };
+    window.addEventListener('reloop:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('reloop:unauthorized', handleUnauthorized);
+  }, [clearSession]);
+
+  useEffect(() => {
     let active = true;
-    const storedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    async function verifySession() {
+      const storedToken = localStorage.getItem(TOKEN_KEY);
+      if (!storedToken) {
+        if (active) setLoading(false);
+        return;
+      }
 
-    if (!storedToken) {
-      setLoading(false);
-      return undefined;
-    }
-
-    client
-      .get('/auth/me')
-      .then((res) => {
-        if (active) {
+      try {
+        const res = await authAPI.me();
+        if (active && res.data?.user) {
           setUser(res.data.user);
+          localStorage.setItem(USER_KEY, JSON.stringify(res.data.user));
         }
-      })
-      .catch(() => {
-        if (active) {
+      } catch (err) {
+        if (active && err.response?.status === 401) {
           clearSession();
         }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
 
+    verifySession();
     return () => {
       active = false;
     };
   }, [clearSession]);
 
   const login = useCallback(
-    async ({ email, password }) => {
-      const res = await client.post('/auth/login', { email, password });
+    async (credentials) => {
+      const res = await authAPI.login(credentials);
       persistSession(res.data.token, res.data.user);
       return res.data.user;
     },
@@ -62,42 +80,29 @@ export function AuthProvider({ children }) {
   );
 
   const register = useCallback(
-    async ({ name, email, password }) => {
-      const res = await client.post('/auth/register', { name, email, password });
+    async (payload) => {
+      const res = await authAPI.register(payload);
       persistSession(res.data.token, res.data.user);
       return res.data.user;
     },
     [persistSession]
   );
 
-  const updateProfile = useCallback(
-    async ({ name, email }) => {
-      const res = await client.put('/auth/profile', { name, email });
-      persistSession(res.data.token, res.data.user);
-      return res.data.user;
-    },
-    [persistSession]
-  );
-
-  const logout = useCallback(async () => {
-    try {
-      await client.post('/auth/logout');
-    } catch {
-      // Clear local session even if backend is unreachable
-    } finally {
-      clearSession();
-    }
-  }, [clearSession]);
+  const updateUser = useCallback((nextUser) => {
+    setUser(nextUser);
+    localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
+  }, []);
 
   const value = {
     user,
     token,
     loading,
     isAuthenticated: Boolean(user && token),
+    isAdmin: user?.role === 'ADMIN',
     login,
     register,
-    updateProfile,
-    logout,
+    logout: clearSession,
+    updateUser,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

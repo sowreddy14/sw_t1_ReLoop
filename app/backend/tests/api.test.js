@@ -1,636 +1,1001 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import request from 'supertest';
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import { createApp } from '../src/app.js';
-import { getJwtSecret } from '../src/middleware/auth.js';
+process.env.NODE_ENV = 'test';
 
-function createMockPool(queryHandler) {
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('crypto');
+const request = require('supertest');
+
+const db = require('../src/config/db');
+const app = require('../src/app');
+
+// Lightweight in-memory mock DB matching the exact SQL queries used by ReLoop services
+function createMockStore() {
+  const users = new Map();
+  const items = new Map();
+  const itemRequests = new Map();
+  const conversations = new Map();
+  const messages = [];
+  const exchanges = new Map();
+
+  let lockQueue = Promise.resolve();
+
+  function clone(obj) {
+    return obj ? { ...obj } : obj;
+  }
+
+  function runQuery(rawSql, params = []) {
+    const sql = rawSql.replace(/\s+/g, ' ').trim();
+
+    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+      return { rows: [] };
+    }
+
+    if (sql.includes('SELECT NOW() AS current_time')) {
+      return { rows: [{ current_time: new Date().toISOString() }] };
+    }
+
+    // --- USERS ---
+    if (sql.startsWith('SELECT id FROM users WHERE email = $1 AND id <> $2')) {
+      const hit = [...users.values()].find((u) => u.email === params[0] && u.id !== params[1]);
+      return { rows: hit ? [{ id: hit.id }] : [] };
+    }
+
+    if (sql.startsWith('SELECT id FROM users WHERE email = $1')) {
+      const hit = [...users.values()].find((u) => u.email === params[0]);
+      return { rows: hit ? [{ id: hit.id }] : [] };
+    }
+
+    if (sql.startsWith('INSERT INTO users')) {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const user = {
+        id,
+        name: params[0],
+        email: params[1],
+        password_hash: params[2],
+        role: params[3],
+        created_at: now,
+        updated_at: now,
+      };
+      users.set(id, user);
+      const { password_hash: _ph, ...safe } = user;
+      return { rows: [safe] };
+    }
+
+    if (sql.includes('FROM users WHERE email = $1')) {
+      const hit = [...users.values()].find((u) => u.email === params[0]);
+      return { rows: hit ? [clone(hit)] : [] };
+    }
+
+    if (sql.startsWith('SELECT name FROM users WHERE id = $1')) {
+      const hit = users.get(params[0]);
+      return { rows: hit ? [{ name: hit.name }] : [] };
+    }
+
+    if (sql.includes('FROM users WHERE id = $1')) {
+      const hit = users.get(params[0]);
+      if (!hit) return { rows: [] };
+      const { password_hash: _ph, ...safe } = hit;
+      return { rows: [safe] };
+    }
+
+    if (sql.startsWith('UPDATE users SET name = $1, email = $2 WHERE id = $3')) {
+      const u = users.get(params[2]);
+      if (!u) return { rows: [] };
+      u.name = params[0];
+      u.email = params[1];
+      u.updated_at = new Date().toISOString();
+      const { password_hash: _ph, ...safe } = u;
+      return { rows: [safe] };
+    }
+
+    if (sql.includes('FROM users u LEFT JOIN items i')) {
+      const rows = [...users.values()].map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        created_at: u.created_at,
+        updated_at: u.updated_at,
+        listings_count: [...items.values()].filter((i) => i.owner_id === u.id).length,
+        requests_count: [...itemRequests.values()].filter((r) => r.requester_id === u.id).length,
+      }));
+      return { rows };
+    }
+
+    // --- ITEMS ---
+    if (sql.startsWith('INSERT INTO items')) {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const item = {
+        id,
+        owner_id: params[0],
+        title: params[1],
+        description: params[2],
+        category: params[3],
+        condition: params[4],
+        listing_type: params[5],
+        price: Number(params[6]),
+        pickup_location: params[7],
+        college_name: params[8],
+        image_url: params[9],
+        status: params[10],
+        created_at: now,
+        updated_at: now,
+      };
+      items.set(id, item);
+      return { rows: [clone(item)] };
+    }
+
+    if (sql.includes('DISTINCT TRIM(college_name)') && sql.includes('FROM items')) {
+      const names = [
+        ...new Set(
+          [...items.values()]
+            .map((i) => (i.college_name || '').trim())
+            .filter(Boolean)
+        ),
+      ].sort((a, b) => a.localeCompare(b));
+      return { rows: names.map((college_name) => ({ college_name })) };
+    }
+
+    if (sql.includes('AS total_listed') && sql.includes('FROM items')) {
+      const all = [...items.values()];
+      return {
+        rows: [
+          {
+            total_listed: all.length,
+            total_donated: all.filter((i) => i.listing_type === 'DONATE').length,
+            total_reused: all.filter((i) => i.status === 'COMPLETED').length,
+          },
+        ],
+      };
+    }
+
+    if (sql.startsWith('SELECT id, image_url FROM items WHERE id = $1')) {
+      const item = items.get(params[0]);
+      return { rows: item ? [{ id: item.id, image_url: item.image_url }] : [] };
+    }
+
+    if (sql.startsWith('SELECT id, owner_id, status FROM items WHERE id = $1')) {
+      const item = items.get(params[0]);
+      return { rows: item ? [{ id: item.id, owner_id: item.owner_id, status: item.status }] : [] };
+    }
+
+    if (sql.startsWith('SELECT id, owner_id, status, title FROM items WHERE id = $1')) {
+      const item = items.get(params[0]);
+      return { rows: item ? [clone(item)] : [] };
+    }
+
+    if (sql.startsWith('SELECT * FROM items WHERE id = $1')) {
+      const item = items.get(params[0]);
+      return { rows: item ? [clone(item)] : [] };
+    }
+
+    if (sql.includes('FROM items i JOIN users u ON u.id = i.owner_id WHERE i.id = $1')) {
+      const item = items.get(params[0]);
+      if (!item) return { rows: [] };
+      const owner = users.get(item.owner_id);
+      return { rows: [{ ...item, owner_name: owner?.name, owner_email: owner?.email }] };
+    }
+
+    if (sql.includes('FROM items i LEFT JOIN item_requests r ON r.item_id = i.id WHERE i.owner_id = $1')) {
+      const rows = [...items.values()]
+        .filter((i) => i.owner_id === params[0])
+        .map((i) => ({
+          ...i,
+          pending_requests_count: [...itemRequests.values()].filter(
+            (r) => r.item_id === i.id && r.status === 'PENDING'
+          ).length,
+        }));
+      return { rows };
+    }
+
+    if (sql.includes('FROM items i JOIN users u ON u.id = i.owner_id')) {
+      // List items or admin items
+      let rows = [...items.values()].map((i) => {
+        const owner = users.get(i.owner_id);
+        return {
+          ...i,
+          owner_name: owner?.name,
+          owner_email: owner?.email,
+          requests_count: [...itemRequests.values()].filter((r) => r.item_id === i.id).length,
+        };
+      });
+
+      if (sql.includes('i.status = $1')) {
+        rows = rows.filter((i) => i.status === params[0]);
+      }
+      if (sql.includes('i.title ILIKE')) {
+        const idxMatch = sql.match(/i\.title ILIKE \$(\d+)/);
+        const searchVal = idxMatch ? params[Number(idxMatch[1]) - 1] : null;
+        if (typeof searchVal === 'string') {
+          const needle = searchVal.slice(1, -1).toLowerCase();
+          rows = rows.filter(
+            (i) =>
+              i.title.toLowerCase().includes(needle) ||
+              i.description.toLowerCase().includes(needle) ||
+              (i.college_name || '').toLowerCase().includes(needle)
+          );
+        }
+      }
+      const collegeFilterMatch = sql.match(/(?:WHERE|AND)\s+i\.college_name ILIKE \$(\d+)/);
+      if (collegeFilterMatch) {
+        const collegeVal = params[Number(collegeFilterMatch[1]) - 1];
+        if (typeof collegeVal === 'string') {
+          const needle = collegeVal.slice(1, -1).toLowerCase();
+          rows = rows.filter((i) => (i.college_name || '').toLowerCase().includes(needle));
+        }
+      }
+      if (sql.includes('i.category =')) {
+        const cat = params.find((p) =>
+          [
+            'Textbooks',
+            'Stationery',
+            'Clothes',
+            'Room Essentials',
+            'Electronics',
+            'Sports & Fitness',
+            'Kitchen & Dining',
+            'Other',
+          ].includes(p)
+        );
+        if (cat) rows = rows.filter((i) => i.category === cat);
+      }
+      if (sql.includes('i.listing_type =')) {
+        const lt = params.find((p) => p === 'DONATE' || p === 'SELL');
+        if (lt) rows = rows.filter((i) => i.listing_type === lt);
+      }
+      return { rows };
+    }
+
+    if (sql.startsWith('UPDATE items SET title = $1')) {
+      const item = items.get(params[9]);
+      if (!item) return { rows: [] };
+      Object.assign(item, {
+        title: params[0],
+        description: params[1],
+        category: params[2],
+        condition: params[3],
+        listing_type: params[4],
+        price: Number(params[5]),
+        pickup_location: params[6],
+        college_name: params[7],
+        image_url: params[8],
+        updated_at: new Date().toISOString(),
+      });
+      return { rows: [clone(item)] };
+    }
+
+    if (sql.startsWith('UPDATE items SET status = $1 WHERE id = $2')) {
+      const item = items.get(params[1]);
+      if (item) {
+        item.status = params[0];
+        item.updated_at = new Date().toISOString();
+      }
+      return { rows: item ? [clone(item)] : [] };
+    }
+
+    if (sql.startsWith('DELETE FROM items WHERE id = $1')) {
+      items.delete(params[0]);
+      return { rows: [] };
+    }
+
+    // --- REQUESTS ---
+    if (sql.startsWith('SELECT id FROM item_requests WHERE item_id = $1 AND requester_id = $2 AND status = $3')) {
+      const hit = [...itemRequests.values()].find(
+        (r) => r.item_id === params[0] && r.requester_id === params[1] && r.status === params[2]
+      );
+      return { rows: hit ? [{ id: hit.id }] : [] };
+    }
+
+    if (sql.startsWith('INSERT INTO item_requests')) {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const reqRow = {
+        id,
+        item_id: params[0],
+        requester_id: params[1],
+        message: params[2],
+        status: params[3],
+        created_at: now,
+        updated_at: now,
+      };
+      itemRequests.set(id, reqRow);
+      return { rows: [clone(reqRow)] };
+    }
+
+    if (sql.includes('FROM item_requests r LEFT JOIN conversations c') && sql.includes('WHERE r.item_id = $1 AND r.requester_id = $2')) {
+      const hit = [...itemRequests.values()].find(
+        (r) => r.item_id === params[0] && r.requester_id === params[1]
+      );
+      if (!hit) return { rows: [] };
+      const convo = [...conversations.values()].find((c) => c.request_id === hit.id);
+      const ex = [...exchanges.values()].find((e) => e.request_id === hit.id);
+      return {
+        rows: [
+          {
+            id: hit.id,
+            status: hit.status,
+            message: hit.message,
+            created_at: hit.created_at,
+            conversation_id: convo?.id || null,
+            exchange_id: ex?.id || null,
+            exchange_status: ex?.status || null,
+          },
+        ],
+      };
+    }
+
+    if (sql.startsWith('SELECT id, item_id, requester_id, status FROM item_requests WHERE id = $1')) {
+      const reqRow = itemRequests.get(params[0]);
+      return { rows: reqRow ? [clone(reqRow)] : [] };
+    }
+
+    if (sql.includes('FROM item_requests r JOIN items i ON i.id = r.item_id WHERE r.id = $1')) {
+      const reqRow = itemRequests.get(params[0]);
+      if (!reqRow) return { rows: [] };
+      const item = items.get(reqRow.item_id);
+      return { rows: [{ id: reqRow.id, status: reqRow.status, owner_id: item?.owner_id }] };
+    }
+
+    if (sql.startsWith('UPDATE item_requests SET status = $1 WHERE id = $2')) {
+      const reqRow = itemRequests.get(params[1]);
+      if (reqRow) reqRow.status = params[0];
+      return { rows: reqRow ? [clone(reqRow)] : [] };
+    }
+
+    if (sql.startsWith('UPDATE item_requests SET status = $1 WHERE item_id = $2 AND id <> $3 AND status = $4')) {
+      for (const r of itemRequests.values()) {
+        if (r.item_id === params[1] && r.id !== params[2] && r.status === params[3]) {
+          r.status = params[0];
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (sql.includes('WHERE i.owner_id = $1')) {
+      const rows = [...itemRequests.values()]
+        .filter((r) => items.get(r.item_id)?.owner_id === params[0])
+        .map((r) => {
+          const item = items.get(r.item_id);
+          const u = users.get(r.requester_id);
+          const c = [...conversations.values()].find((cv) => cv.request_id === r.id);
+          const e = [...exchanges.values()].find((ex) => ex.request_id === r.id);
+          return {
+            ...r,
+            item_title: item?.title,
+            item_status: item?.status,
+            requester_name: u?.name,
+            requester_email: u?.email,
+            conversation_id: c?.id || null,
+            exchange_id: e?.id || null,
+            exchange_status: e?.status || null,
+          };
+        });
+      return { rows };
+    }
+
+    if (sql.includes('WHERE r.requester_id = $1')) {
+      const rows = [...itemRequests.values()]
+        .filter((r) => r.requester_id === params[0])
+        .map((r) => {
+          const item = items.get(r.item_id);
+          const owner = users.get(item?.owner_id);
+          const c = [...conversations.values()].find((cv) => cv.request_id === r.id);
+          return {
+            ...r,
+            item_title: item?.title,
+            item_status: item?.status,
+            owner_name: owner?.name,
+            conversation_id: c?.id || null,
+          };
+        });
+      return { rows };
+    }
+
+    // --- CONVERSATIONS & MESSAGES ---
+    const isSamePair = (a1, a2, b1, b2) =>
+      (a1 === b1 && a2 === b2) || (a1 === b2 && a2 === b1);
+
+    if (sql.includes('FROM conversations WHERE LEAST(owner_id, requester_id)')) {
+      const existing = [...conversations.values()].find((c) =>
+        isSamePair(c.owner_id, c.requester_id, params[0], params[1])
+      );
+      return { rows: existing ? [{ id: existing.id }] : [] };
+    }
+
+    if (sql.startsWith('UPDATE conversations SET item_id = $1')) {
+      const convo = conversations.get(params[4]);
+      if (convo) {
+        Object.assign(convo, {
+          item_id: params[0],
+          request_id: params[1],
+          owner_id: params[2],
+          requester_id: params[3],
+          updated_at: new Date().toISOString(),
+        });
+      }
+      return { rows: convo ? [clone(convo)] : [] };
+    }
+
+    if (sql.startsWith('INSERT INTO conversations')) {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const convo = {
+        id,
+        item_id: params[0],
+        request_id: params[1],
+        owner_id: params[2],
+        requester_id: params[3],
+        created_at: now,
+        updated_at: now,
+      };
+      conversations.set(id, convo);
+      return { rows: [clone(convo)] };
+    }
+
+    if (sql.includes('FROM conversations c') && sql.includes('WHERE c.id = $1')) {
+      const convo = conversations.get(params[0]);
+      if (!convo) return { rows: [] };
+      const item = items.get(convo.item_id);
+      return {
+        rows: [
+          {
+            ...convo,
+            item_title: item?.title,
+            owner_name: users.get(convo.owner_id)?.name,
+            requester_name: users.get(convo.requester_id)?.name,
+          },
+        ],
+      };
+    }
+
+    if (sql.includes('FROM conversations c') && sql.includes('WHERE c.owner_id = $1 OR c.requester_id = $1')) {
+      const rows = [...conversations.values()]
+        .filter((c) => c.owner_id === params[0] || c.requester_id === params[0])
+        .map((c) => {
+          const convoMsgs = messages.filter((m) => m.conversation_id === c.id);
+          const lastMsg = convoMsgs[convoMsgs.length - 1];
+          const unreadCount = convoMsgs.filter(
+            (m) => m.sender_id !== params[0] && !m.read_at
+          ).length;
+          const sharedItemsCount = [...exchanges.values()].filter((ex) =>
+            isSamePair(ex.owner_id, ex.requester_id, c.owner_id, c.requester_id)
+          ).length;
+          return {
+            ...c,
+            item_title: items.get(c.item_id)?.title,
+            owner_name: users.get(c.owner_id)?.name,
+            requester_name: users.get(c.requester_id)?.name,
+            last_message_body: lastMsg?.body || null,
+            last_message_at: lastMsg?.created_at || null,
+            last_message_sender_id: lastMsg?.sender_id || null,
+            unread_count: unreadCount,
+            shared_items_count: sharedItemsCount,
+          };
+        });
+      return { rows };
+    }
+
+    if (sql.startsWith('UPDATE messages SET read_at = NOW()')) {
+      const now = new Date().toISOString();
+      for (const m of messages) {
+        if (m.conversation_id === params[0] && m.sender_id !== params[1] && !m.read_at) {
+          m.read_at = now;
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (sql.startsWith('UPDATE conversations SET updated_at = NOW()')) {
+      const c = conversations.get(params[0]);
+      if (c) c.updated_at = new Date().toISOString();
+      return { rows: [] };
+    }
+
+    if (sql.includes('FROM messages m')) {
+      const rows = messages
+        .filter((m) => m.conversation_id === params[0])
+        .map((m) => ({ ...m, sender_name: users.get(m.sender_id)?.name || '' }));
+      return { rows };
+    }
+
+    if (sql.startsWith('SELECT id, sender_id FROM messages WHERE id = $1 AND conversation_id = $2')) {
+      const hit = messages.find((m) => m.id === params[0] && m.conversation_id === params[1]);
+      return { rows: hit ? [{ id: hit.id, sender_id: hit.sender_id }] : [] };
+    }
+
+    if (sql.startsWith('DELETE FROM messages WHERE id = $1 AND conversation_id = $2')) {
+      const idx = messages.findIndex((m) => m.id === params[0] && m.conversation_id === params[1]);
+      if (idx !== -1) messages.splice(idx, 1);
+      return { rows: [] };
+    }
+
+    if (sql.startsWith('INSERT INTO messages')) {
+      const msg = {
+        id: crypto.randomUUID(),
+        conversation_id: params[0],
+        sender_id: params[1],
+        body: params[2],
+        read_at: null,
+        created_at: new Date().toISOString(),
+      };
+      messages.push(msg);
+      return { rows: [clone(msg)] };
+    }
+
+    // --- EXCHANGES ---
+    if (sql.startsWith('INSERT INTO exchanges')) {
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const ex = {
+        id,
+        item_id: params[0],
+        request_id: params[1],
+        owner_id: params[2],
+        requester_id: params[3],
+        status: params[4],
+        handed_over_at: null,
+        completed_at: null,
+        created_at: now,
+        updated_at: now,
+      };
+      exchanges.set(id, ex);
+      return { rows: [clone(ex)] };
+    }
+
+    if (sql.startsWith('SELECT id, item_id, owner_id, requester_id, status FROM exchanges WHERE id = $1')) {
+      const ex = exchanges.get(params[0]);
+      return { rows: ex ? [clone(ex)] : [] };
+    }
+
+    if (sql.startsWith('UPDATE exchanges SET status = $1, handed_over_at = NOW()')) {
+      const ex = exchanges.get(params[1]);
+      if (ex) {
+        ex.status = params[0];
+        ex.handed_over_at = new Date().toISOString();
+      }
+      return { rows: ex ? [clone(ex)] : [] };
+    }
+
+    if (sql.startsWith('UPDATE exchanges SET status = $1, completed_at = NOW()')) {
+      const ex = exchanges.get(params[1]);
+      if (ex) {
+        ex.status = params[0];
+        ex.completed_at = new Date().toISOString();
+      }
+      return { rows: ex ? [clone(ex)] : [] };
+    }
+
+    throw new Error(`Unmocked SQL in test store: ${sql}`);
+  }
+
   return {
-    query: queryHandler,
-    connect: async () => ({
-      query: queryHandler,
-      release: () => {},
-    }),
+    users,
+    items,
+    itemRequests,
+    conversations,
+    messages,
+    exchanges,
+    query: async (sql, params) => runQuery(sql, params),
+    checkConnection: async () => ({ current_time: new Date().toISOString() }),
+    getClient: async () => {
+      let releaseLock;
+      const myTurn = lockQueue;
+      lockQueue = new Promise((resolve) => {
+        releaseLock = resolve;
+      });
+      await myTurn;
+      let released = false;
+      return {
+        query: async (sql, params) => runQuery(sql, params),
+        release: () => {
+          if (!released) {
+            released = true;
+            releaseLock();
+          }
+        },
+      };
+    },
   };
 }
 
-test('GET /api/health returns 200 when database is connected', async () => {
-  const pool = createMockPool(async () => ({ rows: [{ '?column?': 1 }] }));
-  const app = createApp(pool);
+test('Full ReLoop API flow (auth, profile, items, requests, chat, exchange, admin)', async () => {
+  const store = createMockStore();
+  db.query = store.query;
+  db.getClient = store.getClient;
+  db.checkConnection = store.checkConnection;
 
-  const res = await request(app).get('/api/health');
-  assert.equal(res.status, 200);
-  assert.equal(res.body.status, 'ok');
-  assert.equal(res.body.database, 'connected');
-});
+  // 1. Health endpoints
+  const healthRes = await request(app).get('/api/health').expect(200);
+  assert.equal(healthRes.body.status, 'ok');
 
-test('GET /api/health returns 503 when database is disconnected', async () => {
-  const pool = createMockPool(async () => {
-    throw new Error('Connection refused');
-  });
-  const app = createApp(pool);
+  const dbHealthRes = await request(app).get('/api/health/db').expect(200);
+  assert.equal(dbHealthRes.body.database, 'connected');
 
-  const res = await request(app).get('/api/health');
-  assert.equal(res.status, 503);
-  assert.equal(res.body.status, 'error');
-});
-
-test('POST /api/auth/register creates a student and returns JWT', async () => {
-  const pool = createMockPool(async (sql) => {
-    if (sql.includes('SELECT id FROM users')) return { rows: [] };
-    if (sql.includes('INSERT INTO users')) {
-      return {
-        rows: [{ id: 1, name: 'Test Student', email: 'test@apollo.edu', role: 'STUDENT' }],
-      };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const res = await request(app).post('/api/auth/register').send({
-    name: 'Test Student',
-    email: 'test@apollo.edu',
-    password: 'password123',
+  // Public community impact stats endpoint (works unauthenticated)
+  const initialStatsRes = await request(app).get('/api/items/stats').expect(200);
+  assert.deepEqual(initialStatsRes.body.data.stats, {
+    total_listed: 0,
+    total_donated: 0,
+    total_reused: 0,
   });
 
-  assert.equal(res.status, 201);
-  assert.equal(res.body.user.email, 'test@apollo.edu');
-  assert.ok(res.body.token);
-});
+  // 2. Register Owner, Student A, Student B, Student C (outsider)
+  const ownerReg = await request(app)
+    .post('/api/auth/register')
+    .send({ name: 'Owner One', email: 'owner@campus.edu', password: 'password123', role: 'ADMIN' })
+    .expect(201);
+  // Public registration must always assign STUDENT role and never expose password_hash
+  assert.equal(ownerReg.body.data.user.role, 'STUDENT');
+  assert.equal(ownerReg.body.data.user.password_hash, undefined);
+  const ownerToken = ownerReg.body.data.token;
 
-test('POST /api/auth/login rejects invalid password', async () => {
-  const hash = await bcrypt.hash('correctpass', 10);
-  const pool = createMockPool(async () => ({
-    rows: [{ id: 1, name: 'Test', email: 'test@apollo.edu', password_hash: hash, role: 'STUDENT' }],
-  }));
-  const app = createApp(pool);
+  // Duplicate email rejected
+  await request(app)
+    .post('/api/auth/register')
+    .send({ name: 'Dup Owner', email: 'owner@campus.edu', password: 'password123' })
+    .expect(409);
 
-  const res = await request(app).post('/api/auth/login').send({
-    email: 'test@apollo.edu',
-    password: 'wrongpassword',
-  });
+  const reqAReg = await request(app)
+    .post('/api/auth/register')
+    .send({ name: 'Student A', email: 'a@campus.edu', password: 'password123' })
+    .expect(201);
+  const tokenA = reqAReg.body.data.token;
 
-  assert.equal(res.status, 401);
-});
+  const reqBReg = await request(app)
+    .post('/api/auth/register')
+    .send({ name: 'Student B', email: 'b@campus.edu', password: 'password123' })
+    .expect(201);
+  const tokenB = reqBReg.body.data.token;
 
-test('GET /api/auth/me rejects unauthenticated requests and accepts valid JWT', async () => {
-  const pool = createMockPool(async () => ({
-    rows: [{ id: 1, name: 'Test', email: 'test@apollo.edu', role: 'STUDENT' }],
-  }));
-  const app = createApp(pool);
+  // Login failure with wrong password
+  await request(app)
+    .post('/api/auth/login')
+    .send({ email: 'owner@campus.edu', password: 'wrong' })
+    .expect(401);
 
-  const unauth = await request(app).get('/api/auth/me');
-  assert.equal(unauth.status, 401);
+  // Login success
+  const loginRes = await request(app)
+    .post('/api/auth/login')
+    .send({ email: 'owner@campus.edu', password: 'password123' })
+    .expect(200);
+  assert.ok(loginRes.body.data.token);
 
-  const token = jwt.sign(
-    { id: 1, email: 'test@apollo.edu', name: 'Test', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const authed = await request(app)
-    .get('/api/auth/me')
-    .set('Authorization', `Bearer ${token}`);
-  assert.equal(authed.status, 200);
-  assert.equal(authed.body.user.email, 'test@apollo.edu');
-});
+  // 3. Profile read and update
+  const updatedProfile = await request(app)
+    .put('/api/users/me')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ name: 'Owner Updated', email: 'owner@campus.edu' })
+    .expect(200);
+  assert.equal(updatedProfile.body.data.user.name, 'Owner Updated');
 
-test('GET /api/dashboard returns student dashboard sections for authenticated user', async () => {
-  const pool = createMockPool(async (sql) => {
-    if (sql.includes('FROM items WHERE owner_id')) {
-      return { rows: [{ id: 10, name: 'Desk Lamp', status: 'AVAILABLE' }] };
-    }
-    if (sql.includes('WHERE i.owner_id = $1')) {
-      return { rows: [{ id: 20, item_name: 'Desk Lamp', requester_name: 'Bob', status: 'PENDING' }] };
-    }
-    if (sql.includes('WHERE r.requester_id = $1')) {
-      return { rows: [{ id: 21, item_name: 'Book', owner_name: 'Alice', status: 'PENDING' }] };
-    }
-    if (sql.includes('FROM exchanges e')) {
-      return { rows: [{ id: 30, item_name: 'Chair', status: 'IN_PROGRESS' }] };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-  const token = jwt.sign(
-    { id: 1, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
-    getJwtSecret()
-  );
+  // Cannot take another user's email
+  await request(app)
+    .put('/api/users/me')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ name: 'Owner Updated', email: 'a@campus.edu' })
+    .expect(409);
 
-  const res = await request(app)
-    .get('/api/dashboard')
-    .set('Authorization', `Bearer ${token}`);
-
-  assert.equal(res.status, 200);
-  assert.equal(res.body.myListings.length, 1);
-  assert.equal(res.body.incomingRequests.length, 1);
-  assert.equal(res.body.myRequests.length, 1);
-  assert.equal(res.body.myExchanges.length, 1);
-});
-
-test('POST /api/requests/:id/accept reserves item in transaction and rejects competing requests', async () => {
-  const queries = [];
-  const pool = createMockPool(async (sql) => {
-    queries.push(sql);
-    if (sql.includes('FOR UPDATE OF i')) {
-      return {
-        rows: [
-          {
-            id: 5,
-            item_id: 10,
-            requester_id: 2,
-            owner_id: 1,
-            status: 'PENDING',
-            item_status: 'AVAILABLE',
-          },
-        ],
-      };
-    }
-    if (sql.includes('INSERT INTO exchanges')) {
-      return { rows: [{ id: 100, item_id: 10, status: 'IN_PROGRESS' }] };
-    }
-    return { rows: [] };
-  });
-
-  const app = createApp(pool);
-  const ownerToken = jwt.sign(
-    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
-    getJwtSecret()
-  );
-
-  const res = await request(app)
-    .post('/api/requests/5/accept')
-    .set('Authorization', `Bearer ${ownerToken}`);
-
-  assert.equal(res.status, 200);
-  assert.equal(res.body.exchange.status, 'IN_PROGRESS');
-  assert.ok(queries.some((q) => q.includes('BEGIN')));
-  assert.ok(queries.some((q) => q.includes('COMMIT')));
-});
-
-test('Admin routes reject STUDENT with 403 and allow ADMIN access', async () => {
-  const pool = createMockPool(async (sql) => {
-    if (sql.includes('COUNT(*)')) return { rows: [{ count: 3 }] };
-    if (sql.includes('FROM users')) {
-      return { rows: [{ id: 1, name: 'Alice', email: 'alice@apollo.edu', role: 'STUDENT' }] };
-    }
-    if (sql.includes('DELETE FROM items')) return { rows: [{ id: 10 }] };
-    if (sql.includes('FROM items')) {
-      return { rows: [{ id: 10, name: 'Old Fan', owner_name: 'Alice', status: 'AVAILABLE' }] };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const studentToken = jwt.sign(
-    { id: 2, email: 'student@apollo.edu', name: 'Student', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const adminToken = jwt.sign(
-    { id: 99, email: 'admin@apollo.edu', name: 'Admin', role: 'ADMIN' },
-    getJwtSecret()
-  );
-
-  const forbidden = await request(app)
+  // 4. Auth required & student forbidden from admin endpoints
+  await request(app).get('/api/users/me').expect(401);
+  await request(app)
     .get('/api/admin/users')
-    .set('Authorization', `Bearer ${studentToken}`);
-  assert.equal(forbidden.status, 403);
-
-  const usersRes = await request(app)
-    .get('/api/admin/users')
-    .set('Authorization', `Bearer ${adminToken}`);
-  assert.equal(usersRes.status, 200);
-  assert.equal(usersRes.body.users.length, 1);
-
-  const statsRes = await request(app)
-    .get('/api/admin/stats')
-    .set('Authorization', `Bearer ${adminToken}`);
-  assert.equal(statsRes.status, 200);
-  assert.equal(statsRes.body.stats.totalUsers, 3);
-
-  const delRes = await request(app)
-    .delete('/api/admin/items/10')
-    .set('Authorization', `Bearer ${adminToken}`);
-  assert.equal(delRes.status, 200);
-});
-
-test('POST /api/requests validates item availability, ownership, duplicates, and creates request', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('SELECT * FROM items WHERE id = $1')) {
-      if (params[0] === 999) return { rows: [] };
-      if (params[0] === 10) return { rows: [{ id: 10, owner_id: 1, status: 'AVAILABLE' }] };
-      if (params[0] === 11) return { rows: [{ id: 11, owner_id: 1, status: 'RESERVED' }] };
-      if (params[0] === 12) return { rows: [{ id: 12, owner_id: 1, status: 'AVAILABLE' }] };
-      return { rows: [{ id: 13, owner_id: 1, status: 'AVAILABLE' }] };
-    }
-    if (sql.includes('SELECT id FROM requests WHERE item_id = $1')) {
-      if (params[0] === 12) return { rows: [{ id: 77 }] };
-      return { rows: [] };
-    }
-    if (sql.includes('INSERT INTO requests')) {
-      return {
-        rows: [
-          {
-            id: 50,
-            item_id: params[0],
-            requester_id: params[1],
-            message: params[2],
-            status: 'PENDING',
-          },
-        ],
-      };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const ownerToken = jwt.sign(
-    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const requesterToken = jwt.sign(
-    { id: 2, email: 'buyer@apollo.edu', name: 'Buyer', role: 'STUDENT' },
-    getJwtSecret()
-  );
-
-  const unauth = await request(app).post('/api/requests').send({ itemId: 10 });
-  assert.equal(unauth.status, 401);
-
-  const missingItem = await request(app)
-    .post('/api/requests')
-    .set('Authorization', `Bearer ${requesterToken}`)
-    .send({ itemId: 999 });
-  assert.equal(missingItem.status, 404);
-
-  const ownItem = await request(app)
-    .post('/api/requests')
     .set('Authorization', `Bearer ${ownerToken}`)
-    .send({ itemId: 10 });
-  assert.equal(ownItem.status, 400);
+    .expect(403);
 
-  const reservedItem = await request(app)
-    .post('/api/requests')
-    .set('Authorization', `Bearer ${requesterToken}`)
-    .send({ itemId: 11 });
-  assert.equal(reservedItem.status, 409);
-
-  const dupRequest = await request(app)
-    .post('/api/requests')
-    .set('Authorization', `Bearer ${requesterToken}`)
-    .send({ itemId: 12 });
-  assert.equal(dupRequest.status, 409);
-
-  const created = await request(app)
-    .post('/api/requests')
-    .set('Authorization', `Bearer ${requesterToken}`)
-    .send({ itemId: 13, message: 'Can I pick this up today?' });
-  assert.equal(created.status, 201);
-  assert.equal(created.body.request.id, 50);
-  assert.equal(created.body.request.status, 'PENDING');
-  assert.equal(created.body.request.message, 'Can I pick this up today?');
-});
-
-test('GET /api/requests/my and /api/requests/incoming return user requests', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('WHERE r.requester_id = $1')) {
-      assert.equal(params[0], 2);
-      return { rows: [{ id: 50, item_name: 'Desk Lamp', owner_name: 'Alice', status: 'PENDING' }] };
-    }
-    if (sql.includes('WHERE i.owner_id = $1')) {
-      assert.equal(params[0], 2);
-      return { rows: [{ id: 51, item_name: 'Kettle', requester_name: 'Bob', status: 'PENDING' }] };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-  const token = jwt.sign(
-    { id: 2, email: 'user@apollo.edu', name: 'User', role: 'STUDENT' },
-    getJwtSecret()
-  );
-
-  const unauthMy = await request(app).get('/api/requests/my');
-  assert.equal(unauthMy.status, 401);
-
-  const myRes = await request(app)
-    .get('/api/requests/my')
-    .set('Authorization', `Bearer ${token}`);
-  assert.equal(myRes.status, 200);
-  assert.equal(myRes.body.requests.length, 1);
-  assert.equal(myRes.body.requests[0].item_name, 'Desk Lamp');
-
-  const incomingRes = await request(app)
-    .get('/api/requests/incoming')
-    .set('Authorization', `Bearer ${token}`);
-  assert.equal(incomingRes.status, 200);
-  assert.equal(incomingRes.body.requests.length, 1);
-  assert.equal(incomingRes.body.requests[0].requester_name, 'Bob');
-});
-
-test('POST /api/requests/:id/reject enforces ownership, pending status, and rejects request', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('FROM requests r') && sql.includes('WHERE r.id = $1')) {
-      if (params[0] === '404') return { rows: [] };
-      if (params[0] === '6') {
-        return { rows: [{ id: 6, item_id: 10, owner_id: 1, status: 'ACCEPTED' }] };
-      }
-      return { rows: [{ id: 5, item_id: 10, owner_id: 1, status: 'PENDING' }] };
-    }
-    if (sql.includes("UPDATE requests SET status = 'REJECTED'")) {
-      return { rows: [{ id: 5, status: 'REJECTED' }] };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const ownerToken = jwt.sign(
-    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const otherToken = jwt.sign(
-    { id: 2, email: 'other@apollo.edu', name: 'Other', role: 'STUDENT' },
-    getJwtSecret()
-  );
-
-  const notFound = await request(app)
-    .post('/api/requests/404/reject')
-    .set('Authorization', `Bearer ${ownerToken}`);
-  assert.equal(notFound.status, 404);
-
-  const forbidden = await request(app)
-    .post('/api/requests/5/reject')
-    .set('Authorization', `Bearer ${otherToken}`);
-  assert.equal(forbidden.status, 403);
-
-  const nonPending = await request(app)
-    .post('/api/requests/6/reject')
-    .set('Authorization', `Bearer ${ownerToken}`);
-  assert.equal(nonPending.status, 409);
-
-  const rejected = await request(app)
-    .post('/api/requests/5/reject')
-    .set('Authorization', `Bearer ${ownerToken}`);
-  assert.equal(rejected.status, 200);
-  assert.equal(rejected.body.request.status, 'REJECTED');
-});
-
-test('GET /api/items/my requires authentication and returns current user listings', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('FROM items WHERE owner_id = $1')) {
-      assert.equal(params[0], 7);
-      return {
-        rows: [
-          { id: 101, owner_id: 7, name: 'Study Lamp', status: 'AVAILABLE' },
-          { id: 102, owner_id: 7, name: 'Kettle', status: 'RESERVED' },
-        ],
-      };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const unauth = await request(app).get('/api/items/my');
-  assert.equal(unauth.status, 401);
-
-  const token = jwt.sign(
-    { id: 7, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
-    getJwtSecret()
-  );
-
-  const res = await request(app)
-    .get('/api/items/my')
-    .set('Authorization', `Bearer ${token}`);
-
-  assert.equal(res.status, 200);
-  assert.equal(res.body.items.length, 2);
-  assert.equal(res.body.items[0].name, 'Study Lamp');
-});
-
-test('PUT /api/items/:id enforces ownership, validates payload, and updates listing', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('SELECT * FROM items WHERE id = $1')) {
-      if (params[0] === '999') return { rows: [] };
-      return {
-        rows: [
-          {
-            id: 10,
-            owner_id: 1,
-            name: 'Old Lamp',
-            description: 'Old description',
-            category: 'Electronics',
-            condition: 'Good',
-            listing_type: 'DONATE',
-            price: 0,
-            pickup_location: 'Block A',
-            image_url: 'https://example.com/old.jpg',
-          },
-        ],
-      };
-    }
-    if (sql.includes('UPDATE items')) {
-      return {
-        rows: [
-          {
-            id: 10,
-            owner_id: 1,
-            name: params[0],
-            description: params[1],
-            category: params[2],
-            condition: params[3],
-            listing_type: params[4],
-            price: params[5],
-            pickup_location: params[6],
-            college: params[7],
-            image_url: params[8],
-          },
-        ],
-      };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const ownerToken = jwt.sign(
-    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const otherToken = jwt.sign(
-    { id: 2, email: 'other@apollo.edu', name: 'Other', role: 'STUDENT' },
-    getJwtSecret()
-  );
-
-  const notFound = await request(app)
-    .put('/api/items/999')
+  // 5. Create item & test search/filter
+  const itemRes = await request(app)
+    .post('/api/items')
     .set('Authorization', `Bearer ${ownerToken}`)
     .send({
-      name: 'Updated Lamp',
-      description: 'Updated description',
-      category: 'Electronics',
+      title: 'CLRS Algorithms Textbook',
+      description: 'Third edition, clean pages with minimal highlights.',
+      category: 'Textbooks',
       condition: 'Good',
-      listingType: 'DONATE',
-      pickupLocation: 'Block A',
-    });
-  assert.equal(notFound.status, 404);
+      listing_type: 'SELL',
+      price: '350',
+      pickup_location: 'Hostel B Lobby',
+      college_name: 'The Apollo University',
+    })
+    .expect(201);
+  const itemId = itemRes.body.data.item.id;
+  assert.equal(itemRes.body.data.item.status, 'AVAILABLE');
+  assert.equal(itemRes.body.data.item.price, 350);
+  assert.equal(itemRes.body.data.item.college_name, 'The Apollo University');
 
-  const forbidden = await request(app)
-    .put('/api/items/10')
-    .set('Authorization', `Bearer ${otherToken}`)
-    .send({
-      name: 'Updated Lamp',
-      description: 'Updated description',
-      category: 'Electronics',
-      condition: 'Good',
-      listingType: 'DONATE',
-      pickupLocation: 'Block A',
-    });
-  assert.equal(forbidden.status, 403);
+  const collegesRes = await request(app).get('/api/items/colleges').expect(200);
+  assert.deepEqual(collegesRes.body.data.colleges, ['The Apollo University']);
 
-  const invalid = await request(app)
-    .put('/api/items/10')
-    .set('Authorization', `Bearer ${ownerToken}`)
+  const searchRes = await request(app)
+    .get('/api/items?search=CLRS&category=Textbooks&listing_type=SELL&college=Apollo')
+    .expect(200);
+  assert.equal(searchRes.body.data.items.length, 1);
+
+  const searchByCollegeRes = await request(app)
+    .get('/api/items?search=Apollo')
+    .expect(200);
+  assert.equal(searchByCollegeRes.body.data.items.length, 1);
+
+  const wrongCollegeRes = await request(app)
+    .get('/api/items?college=NonExistentCollege')
+    .expect(200);
+  assert.equal(wrongCollegeRes.body.data.items.length, 0);
+
+  const emptySearchRes = await request(app)
+    .get('/api/items?listing_type=DONATE')
+    .expect(200);
+  assert.equal(emptySearchRes.body.data.items.length, 0);
+
+  // Ownership restriction: Student A cannot edit or delete Owner's item
+  await request(app)
+    .put(`/api/items/${itemId}`)
+    .set('Authorization', `Bearer ${tokenA}`)
     .send({
-      name: 'Updated Lamp',
-      description: 'Updated description',
-      category: 'Electronics',
+      title: 'Hacked Title',
+      description: 'Unauthorized modification attempt',
+      category: 'Textbooks',
       condition: 'Good',
-      listingType: 'SELL',
+      listing_type: 'DONATE',
       price: 0,
-      pickupLocation: 'Block A',
-    });
-  assert.equal(invalid.status, 400);
+      pickup_location: 'Nowhere',
+    })
+    .expect(403);
 
-  const updated = await request(app)
-    .put('/api/items/10')
+  await request(app)
+    .delete(`/api/items/${itemId}`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .expect(403);
+
+  // 6. Item Requests
+  // Owner cannot request own item
+  await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ item_id: itemId, message: 'Self request' })
+    .expect(400);
+
+  const reqA = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${tokenA}`)
+    .send({ item_id: itemId, message: 'Can pick up today at 5pm.' })
+    .expect(201);
+  const reqAId = reqA.body.data.request.id;
+
+  // Duplicate active request prevented
+  await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${tokenA}`)
+    .send({ item_id: itemId, message: 'Duplicate request' })
+    .expect(409);
+
+  const reqB = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${tokenB}`)
+    .send({ item_id: itemId, message: 'Interested too!' })
+    .expect(201);
+  const reqBId = reqB.body.data.request.id;
+
+  // Only owner can accept
+  await request(app)
+    .patch(`/api/requests/${reqAId}/accept`)
+    .set('Authorization', `Bearer ${tokenB}`)
+    .expect(403);
+
+  // Accept request A -> reserves item, rejects request B, creates conversation & exchange
+  const acceptRes = await request(app)
+    .patch(`/api/requests/${reqAId}/accept`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  const conversationId = acceptRes.body.data.conversation.id;
+  const exchangeId = acceptRes.body.data.exchange.id;
+
+  assert.equal(store.items.get(itemId).status, 'RESERVED');
+  assert.equal(store.itemRequests.get(reqBId).status, 'REJECTED');
+
+  // Cannot accept second request for same item
+  await request(app)
+    .patch(`/api/requests/${reqBId}/accept`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(409);
+
+  // Cannot delete reserved listing
+  await request(app)
+    .delete(`/api/items/${itemId}`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(409);
+
+  // 7. Private Chat access restrictions & messaging
+  await request(app)
+    .get(`/api/chats/${conversationId}/messages`)
+    .set('Authorization', `Bearer ${tokenB}`)
+    .expect(403);
+
+  await request(app)
+    .post(`/api/chats/${conversationId}/messages`)
+    .set('Authorization', `Bearer ${tokenB}`)
+    .send({ body: 'Sneaky message' })
+    .expect(403);
+
+  await request(app)
+    .post(`/api/chats/${conversationId}/messages`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .send({ body: 'See you at Hostel B lobby at 5 PM!' })
+    .expect(201);
+
+  // Unread count should be 1 for the recipient (owner) and 0 for the sender (A)
+  const ownerChatsBefore = await request(app)
+    .get('/api/chats')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(ownerChatsBefore.body.data.conversations[0].unread_count, 1);
+
+  const senderChatsBefore = await request(app)
+    .get('/api/chats')
+    .set('Authorization', `Bearer ${tokenA}`)
+    .expect(200);
+  assert.equal(senderChatsBefore.body.data.conversations[0].unread_count, 0);
+
+  const threadRes = await request(app)
+    .get(`/api/chats/${conversationId}/messages`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(threadRes.body.data.messages.length, 1);
+  assert.equal(threadRes.body.data.messages[0].body, 'See you at Hostel B lobby at 5 PM!');
+
+  // Opening the thread marks incoming messages read -> unread count drops to 0
+  const ownerChatsAfter = await request(app)
+    .get('/api/chats')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(ownerChatsAfter.body.data.conversations[0].unread_count, 0);
+
+  // Hard delete message: only sender can delete, and deleted message vanishes for receiver too
+  const tempMsgRes = await request(app)
+    .post(`/api/chats/${conversationId}/messages`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .send({ body: 'Typo message to delete' })
+    .expect(201);
+  const tempMsgId = tempMsgRes.body.data.message.id;
+
+  // Receiver (owner) cannot delete sender's message
+  await request(app)
+    .delete(`/api/chats/${conversationId}/messages/${tempMsgId}`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(403);
+
+  // Unread count should be 1 before sender deletes it
+  const ownerBeforeDel = await request(app)
+    .get('/api/chats')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(ownerBeforeDel.body.data.conversations[0].unread_count, 1);
+
+  // Sender deletes message -> hard deleted, unread count returns to 0, absent for receiver
+  await request(app)
+    .delete(`/api/chats/${conversationId}/messages/${tempMsgId}`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .expect(200);
+
+  const ownerAfterDel = await request(app)
+    .get('/api/chats')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(ownerAfterDel.body.data.conversations[0].unread_count, 0);
+
+  const ownerThreadAfterDel = await request(app)
+    .get(`/api/chats/${conversationId}/messages`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(ownerThreadAfterDel.body.data.messages.length, 1);
+  assert.equal(
+    ownerThreadAfterDel.body.data.messages.some((m) => m.id === tempMsgId),
+    false
+  );
+
+  // 8. Exchange completion flow
+  // Requester cannot confirm receipt before owner marks handed over
+  await request(app)
+    .patch(`/api/exchanges/${exchangeId}/confirm-received`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .expect(409);
+
+  // Requester cannot mark handed over
+  await request(app)
+    .patch(`/api/exchanges/${exchangeId}/mark-handed-over`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .expect(403);
+
+  await request(app)
+    .patch(`/api/exchanges/${exchangeId}/mark-handed-over`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+
+  // Owner cannot confirm receipt
+  await request(app)
+    .patch(`/api/exchanges/${exchangeId}/confirm-received`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(403);
+
+  const doneRes = await request(app)
+    .patch(`/api/exchanges/${exchangeId}/confirm-received`)
+    .set('Authorization', `Bearer ${tokenA}`)
+    .expect(200);
+  assert.equal(doneRes.body.data.exchange.status, 'COMPLETED');
+  assert.equal(store.items.get(itemId).status, 'COMPLETED');
+
+  // 9. Admin permissions
+  const adminId = crypto.randomUUID();
+  store.users.set(adminId, {
+    id: adminId,
+    name: 'Site Admin',
+    email: 'admin@campus.edu',
+    password_hash: 'unused',
+    role: 'ADMIN',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+  const jwt = require('jsonwebtoken');
+  const env = require('../src/config/env');
+  const adminToken = jwt.sign({ sub: adminId, role: 'ADMIN' }, env.getJwtSecret());
+
+  const adminUsers = await request(app)
+    .get('/api/admin/users')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .expect(200);
+  assert.ok(adminUsers.body.data.users.length >= 4);
+  for (const u of adminUsers.body.data.users) {
+    assert.equal(u.password_hash, undefined);
+  }
+
+  const adminItems = await request(app)
+    .get('/api/admin/items')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .expect(200);
+  assert.equal(adminItems.body.data.items.length, 1);
+
+  await request(app)
+    .delete(`/api/admin/items/${itemId}`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .expect(200);
+  assert.equal(store.items.size, 0);
+
+  // 10. Reusing single conversation when the same two users transact on another item
+  const item2Res = await request(app)
+    .post('/api/items')
     .set('Authorization', `Bearer ${ownerToken}`)
     .send({
-      name: 'Updated Lamp',
-      description: 'Bright LED desk lamp',
+      title: 'Scientific Calculator',
+      description: 'Second item between the exact same two students.',
       category: 'Electronics',
-      condition: 'Like New',
-      listingType: 'SELL',
-      price: 150,
-      pickupLocation: 'Block B',
-    });
-  assert.equal(updated.status, 200);
-  assert.equal(updated.body.item.name, 'Updated Lamp');
-  assert.equal(updated.body.item.price, 150);
-  assert.equal(updated.body.item.image_url, 'https://example.com/old.jpg');
-});
+      condition: 'Good',
+      listing_type: 'DONATE',
+      price: '0',
+      college_name: 'The Apollo University',
+    })
+    .expect(201);
+  const item2Id = item2Res.body.data.item.id;
 
-test('DELETE /api/items/:id allows owner or admin and rejects others', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('SELECT * FROM items WHERE id = $1')) {
-      if (params[0] === '999') return { rows: [] };
-      return { rows: [{ id: 10, owner_id: 1, name: 'Desk Lamp' }] };
-    }
-    if (sql.includes('DELETE FROM items WHERE id = $1')) {
-      return { rows: [] };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
+  const req2Res = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${tokenA}`)
+    .send({ item_id: item2Id, message: 'Interested in calculator too!' })
+    .expect(201);
 
-  const ownerToken = jwt.sign(
-    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const otherToken = jwt.sign(
-    { id: 2, email: 'other@apollo.edu', name: 'Other', role: 'STUDENT' },
-    getJwtSecret()
-  );
-  const adminToken = jwt.sign(
-    { id: 99, email: 'admin@apollo.edu', name: 'Admin', role: 'ADMIN' },
-    getJwtSecret()
-  );
+  const accept2Res = await request(app)
+    .patch(`/api/requests/${req2Res.body.data.request.id}/accept`)
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
 
-  const notFound = await request(app)
-    .delete('/api/items/999')
-    .set('Authorization', `Bearer ${ownerToken}`);
-  assert.equal(notFound.status, 404);
+  assert.equal(accept2Res.body.data.conversation.id, conversationId);
+  assert.equal(store.conversations.size, 1);
 
-  const forbidden = await request(app)
-    .delete('/api/items/10')
-    .set('Authorization', `Bearer ${otherToken}`);
-  assert.equal(forbidden.status, 403);
-
-  const ownerDel = await request(app)
-    .delete('/api/items/10')
-    .set('Authorization', `Bearer ${ownerToken}`);
-  assert.equal(ownerDel.status, 200);
-  assert.equal(ownerDel.body.message, 'Listing deleted');
-
-  const adminDel = await request(app)
-    .delete('/api/items/10')
-    .set('Authorization', `Bearer ${adminToken}`);
-  assert.equal(adminDel.status, 200);
-});
-
-test('GET /api/items supports default listing, keyword search, category, listingType, and college filters', async () => {
-  const captured = [];
-  const pool = createMockPool(async (sql, params) => {
-    captured.push({ sql, params });
-    return {
-      rows: [
-        {
-          id: 1,
-          name: 'Calculus Textbook',
-          category: 'Books',
-          listing_type: 'DONATE',
-          college: 'Apollo University',
-          status: 'AVAILABLE',
-          owner_name: 'Alice',
-          owner_email: 'alice@apollo.edu',
-        },
-      ],
-    };
-  });
-  const app = createApp(pool);
-
-  const allRes = await request(app).get('/api/items');
-  assert.equal(allRes.status, 200);
-  assert.equal(allRes.body.items.length, 1);
-  assert.deepEqual(captured[0].params, ['AVAILABLE']);
-
-  const filteredRes = await request(app).get(
-    '/api/items?q=calculus&category=Books&listingType=DONATE&college=Apollo'
-  );
-  assert.equal(filteredRes.status, 200);
-  assert.equal(filteredRes.body.items.length, 1);
-
-  const { sql, params } = captured[1];
-  assert.ok(sql.includes('i.status = $1'));
-  assert.ok(sql.includes('i.category = $2'));
-  assert.ok(sql.includes('i.listing_type = $3'));
-  assert.ok(sql.includes('COALESCE(i.college'));
-  assert.ok(sql.includes('i.name ILIKE $5 OR i.description ILIKE $5'));
-  assert.deepEqual(params, ['AVAILABLE', 'Books', 'DONATE', '%Apollo%', '%calculus%']);
-});
-
-test('GET /api/items/:id returns item details or 404 when missing', async () => {
-  const pool = createMockPool(async (sql, params) => {
-    if (sql.includes('WHERE i.id = $1')) {
-      if (params[0] === '404') return { rows: [] };
-      return {
-        rows: [
-          {
-            id: 55,
-            name: 'Study Table',
-            owner_name: 'Bob',
-            owner_email: 'bob@apollo.edu',
-            status: 'AVAILABLE',
-          },
-        ],
-      };
-    }
-    return { rows: [] };
-  });
-  const app = createApp(pool);
-
-  const found = await request(app).get('/api/items/55');
-  assert.equal(found.status, 200);
-  assert.equal(found.body.item.id, 55);
-  assert.equal(found.body.item.owner_name, 'Bob');
-
-  const missing = await request(app).get('/api/items/404');
-  assert.equal(missing.status, 404);
-  assert.equal(missing.body.error, 'Item not found');
+  const ownerChatsReused = await request(app)
+    .get('/api/chats')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .expect(200);
+  assert.equal(ownerChatsReused.body.data.conversations.length, 1);
+  assert.equal(ownerChatsReused.body.data.conversations[0].id, conversationId);
+  assert.equal(ownerChatsReused.body.data.conversations[0].item_title, 'Scientific Calculator');
+  assert.equal(ownerChatsReused.body.data.conversations[0].shared_items_count, 2);
 });

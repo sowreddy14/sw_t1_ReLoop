@@ -1,77 +1,37 @@
-import pg from 'pg';
+const { Pool } = require('pg');
+const env = require('./env');
 
-const { Pool } = pg;
+const pool = new Pool({
+  host: env.db.host,
+  port: env.db.port,
+  database: env.db.database,
+  user: env.db.user,
+  password: env.db.password,
+  max: 20,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000,
+});
 
-export function createPool() {
-  const connectionString =
-    process.env.DATABASE_URL ||
-    `postgresql://${process.env.POSTGRES_USER || 'reloop_user'}:${process.env.POSTGRES_PASSWORD || 'reloop_pass'}@${process.env.POSTGRES_HOST || 'localhost'}:${process.env.POSTGRES_PORT || 5432}/${process.env.POSTGRES_DB || 'reloop_db'}`;
+pool.on('error', (err) => {
+  console.error('Unexpected PostgreSQL pool error:', err.message);
+});
 
-  return new Pool({
-    connectionString,
-    max: 10,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
-  });
+async function query(text, params) {
+  return pool.query(text, params);
 }
 
-export const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS users (
-  id SERIAL PRIMARY KEY,
-  name VARCHAR(120) NOT NULL,
-  email VARCHAR(255) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  role VARCHAR(20) NOT NULL DEFAULT 'STUDENT' CHECK (role IN ('STUDENT', 'ADMIN')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS items (
-  id SERIAL PRIMARY KEY,
-  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name VARCHAR(160) NOT NULL,
-  description TEXT NOT NULL,
-  category VARCHAR(80) NOT NULL,
-  condition VARCHAR(60) NOT NULL,
-  listing_type VARCHAR(10) NOT NULL CHECK (listing_type IN ('DONATE', 'SELL')),
-  price NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  pickup_location VARCHAR(200) NOT NULL,
-  college VARCHAR(160),
-  image_url VARCHAR(500),
-  status VARCHAR(20) NOT NULL DEFAULT 'AVAILABLE' CHECK (status IN ('AVAILABLE', 'RESERVED', 'COMPLETED')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS requests (
-  id SERIAL PRIMARY KEY,
-  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-  requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  message TEXT DEFAULT '',
-  status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ACCEPTED', 'REJECTED')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_active_request
-  ON requests (item_id, requester_id)
-  WHERE status = 'PENDING';
-
-ALTER TABLE items ADD COLUMN IF NOT EXISTS college VARCHAR(160);
-
-CREATE TABLE IF NOT EXISTS exchanges (
-  id SERIAL PRIMARY KEY,
-  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
-  request_id INTEGER NOT NULL UNIQUE REFERENCES requests(id) ON DELETE CASCADE,
-  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  owner_handed_over BOOLEAN NOT NULL DEFAULT FALSE,
-  requester_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
-  status VARCHAR(20) NOT NULL DEFAULT 'IN_PROGRESS' CHECK (status IN ('IN_PROGRESS', 'COMPLETED')),
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-`;
-
-export async function initDb(pool) {
-  await pool.query(SCHEMA_SQL);
+async function getClient() {
+  return pool.connect();
 }
+
+async function checkConnection() {
+  const result = await pool.query('SELECT NOW() AS current_time');
+  return result.rows[0];
+}
+
+module.exports = {
+  pool,
+  query,
+  getClient,
+  checkConnection,
+};

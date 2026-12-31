@@ -1,30 +1,49 @@
-export const CATEGORIES = [
+export const ITEM_CATEGORIES = [
   'Textbooks',
   'Stationery',
   'Clothes',
   'Room Essentials',
   'Electronics',
+  'Sports & Fitness',
+  'Kitchen & Dining',
   'Other',
 ];
 
-export const CONDITIONS = ['New', 'Like New', 'Good', 'Fair'];
+export const ITEM_CONDITIONS = ['New', 'Like New', 'Good', 'Fair', 'Used'];
 
-export const ITEM_STATUSES = ['AVAILABLE', 'RESERVED', 'COMPLETED'];
+export const LISTING_TYPES = {
+  DONATE: 'DONATE',
+  SELL: 'SELL',
+};
 
-export function formatPrice(listingType, price) {
-  if (listingType === 'DONATE') return 'Free';
-  const num = Number(price || 0);
-  if (Number.isNaN(num) || num <= 0) return '₹0';
-  return `₹${num.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
-}
+export const ITEM_STATUS = {
+  AVAILABLE: 'AVAILABLE',
+  RESERVED: 'RESERVED',
+  COMPLETED: 'COMPLETED',
+};
 
-export function formatDate(value) {
-  if (!value) return '—';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+export const REQUEST_STATUS = {
+  PENDING: 'PENDING',
+  ACCEPTED: 'ACCEPTED',
+  REJECTED: 'REJECTED',
+};
+
+export const EXCHANGE_STATUS = {
+  ACCEPTED: 'ACCEPTED',
+  HANDED_OVER: 'HANDED_OVER',
+  COMPLETED: 'COMPLETED',
+};
+
+export const UPLOADS_BASE_URL =
+  import.meta.env.VITE_UPLOADS_BASE_URL ||
+  (import.meta.env.VITE_API_BASE_URL
+    ? import.meta.env.VITE_API_BASE_URL.replace(/\/api\/?$/, '')
+    : 'http://localhost:5000');
+
+export function resolveImageUrl(imageUrl) {
+  if (!imageUrl) return null;
+  if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
+    return imageUrl;
+  }
+  return `${UPLOADS_BASE_URL}${imageUrl.startsWith('/') ? '' : '/'}${imageUrl}`;
 }
