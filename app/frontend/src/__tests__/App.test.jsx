@@ -246,6 +246,7 @@ describe('ReLoop Frontend (Landing, Auth, Marketplace & Dashboards)', () => {
         listingType: 'SELL',
         price: 450,
         pickupLocation: 'Block A',
+        college: null,
         imageUrl: null,
       });
     });
@@ -575,6 +576,7 @@ describe('ReLoop Frontend (Landing, Auth, Marketplace & Dashboards)', () => {
         listingType: 'SELL',
         price: 200,
         pickupLocation: 'Block B',
+        college: null,
         imageUrl: 'https://example.com/physics.jpg',
       });
     });
@@ -597,5 +599,159 @@ describe('ReLoop Frontend (Landing, Auth, Marketplace & Dashboards)', () => {
     });
 
     expect(screen.queryByText('Physics Textbook Vol 2')).not.toBeInTheDocument();
+  });
+
+  it('supports college filter, category pills, and ItemCard sorting on Marketplace', async () => {
+    client.get.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 51,
+            name: 'Expensive Fan',
+            description: 'Table fan.',
+            category: 'Room Essentials',
+            condition: 'Good',
+            listing_type: 'SELL',
+            price: 600,
+            pickup_location: 'Block A',
+            college: 'The Apollo University',
+            status: 'AVAILABLE',
+            owner_name: 'Riya',
+            created_at: '2026-12-25T00:00:00.000Z',
+          },
+          {
+            id: 52,
+            name: 'Budget Hangers',
+            description: 'Set of 10 hangers.',
+            category: 'Room Essentials',
+            condition: 'New',
+            listing_type: 'SELL',
+            price: 100,
+            pickup_location: 'Block B',
+            college: 'The Apollo University',
+            status: 'AVAILABLE',
+            owner_name: 'Arjun',
+            created_at: '2026-12-26T00:00:00.000Z',
+          },
+        ],
+      },
+    });
+
+    renderAt('/marketplace');
+
+    expect(await screen.findByText('Expensive Fan')).toBeInTheDocument();
+    expect(screen.getAllByText('The Apollo University').length).toBeGreaterThan(0);
+
+    // Quick category pill filter
+    fireEvent.click(screen.getByRole('button', { name: 'Room Essentials' }));
+    await waitFor(() => {
+      expect(client.get).toHaveBeenCalledWith('/items', {
+        params: { status: 'AVAILABLE', category: 'Room Essentials' },
+      });
+    });
+
+    // College filter + apply search
+    fireEvent.change(screen.getByLabelText(/Filter by college or hostel/i), {
+      target: { value: 'Apollo' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Apply search/i }));
+    await waitFor(() => {
+      expect(client.get).toHaveBeenCalledWith('/items', {
+        params: { status: 'AVAILABLE', category: 'Room Essentials', college: 'Apollo' },
+      });
+    });
+
+    // Sort by price ascending puts Budget Hangers before Expensive Fan
+    fireEvent.change(screen.getByLabelText(/Sort listings/i), {
+      target: { value: 'price_asc' },
+    });
+    const headings = screen.getAllByRole('heading', { level: 2 });
+    expect(headings[0]).toHaveTextContent('Budget Hangers');
+    expect(headings[1]).toHaveTextContent('Expensive Fan');
+  });
+
+  it('displays Item Details with college metadata, related items, and request submission', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-token-123');
+    client.get.mockImplementation((url) => {
+      if (url === '/auth/me') return Promise.resolve({ data: { user: studentUser } });
+      if (url === '/items/88') {
+        return Promise.resolve({
+          data: {
+            item: {
+              id: 88,
+              owner_id: 2,
+              name: 'Calculus Textbook',
+              description: 'Clean copy with minimal notes.',
+              category: 'Textbooks',
+              condition: 'Like New',
+              listing_type: 'DONATE',
+              price: 0,
+              pickup_location: 'Central Library',
+              college: 'The Apollo University',
+              status: 'AVAILABLE',
+              owner_name: 'Kiran Patel',
+              created_at: '2026-12-27T00:00:00.000Z',
+            },
+          },
+        });
+      }
+      if (url === '/items') {
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                id: 88,
+                name: 'Calculus Textbook',
+                category: 'Textbooks',
+                condition: 'Like New',
+                listing_type: 'DONATE',
+                price: 0,
+                pickup_location: 'Central Library',
+                status: 'AVAILABLE',
+              },
+              {
+                id: 89,
+                name: 'Linear Algebra Notes',
+                description: 'Printed semester notes.',
+                category: 'Textbooks',
+                condition: 'Good',
+                listing_type: 'DONATE',
+                price: 0,
+                pickup_location: 'Block A',
+                status: 'AVAILABLE',
+                owner_name: 'Meera',
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    client.post.mockResolvedValueOnce({ data: { request: { id: 99 } } });
+
+    renderAt('/items/88');
+
+    expect(
+      await screen.findByRole('heading', { name: 'Calculus Textbook' })
+    ).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: /Breadcrumb/i })).toBeInTheDocument();
+    expect(screen.getAllByText('The Apollo University').length).toBeGreaterThan(0);
+
+    // Related listing excludes current item and shows sibling
+    expect(await screen.findByText('Linear Algebra Notes')).toBeInTheDocument();
+
+    // Submit pickup request
+    fireEvent.change(screen.getByLabelText(/Message \(optional\)/i), {
+      target: { value: 'Can collect tomorrow morning.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send request/i }));
+
+    await waitFor(() => {
+      expect(client.post).toHaveBeenCalledWith('/requests', {
+        itemId: 88,
+        message: 'Can collect tomorrow morning.',
+      });
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent(/Request sent!/i);
   });
 });

@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import client, { getApiErrorMessage } from '../api/client.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { ListingTypeBadge, StatusBadge } from '../components/Badges.jsx';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal.jsx';
+import ItemCard from '../components/ItemCard.jsx';
 import { TagIcon } from '../components/Icons.jsx';
 import { formatDate, formatPrice } from '../utils/constants.js';
 
@@ -12,23 +14,48 @@ export default function ItemDetail() {
   const { user, isAuthenticated } = useAuth();
 
   const [item, setItem] = useState(null);
+  const [relatedItems, setRelatedItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [imgFailed, setImgFailed] = useState(false);
 
   const [message, setMessage] = useState('');
   const [requesting, setRequesting] = useState(false);
   const [requestStatus, setRequestStatus] = useState('');
   const [requestError, setRequestError] = useState('');
+
+  const [deleteDialog, setDeleteDialog] = useState({ open: false, asAdmin: false });
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
+    setImgFailed(false);
+    setRelatedItems([]);
+    setRequestStatus('');
+    setRequestError('');
+
     client
       .get(`/items/${id}`)
       .then((res) => {
-        if (active) setItem(res.data?.item || null);
+        if (!active) return;
+        const loaded = res.data?.item || null;
+        setItem(loaded);
+        if (loaded?.category) {
+          client
+            .get('/items', { params: { category: loaded.category, status: 'AVAILABLE' } })
+            .then((relRes) => {
+              if (!active) return;
+              const matches = (relRes.data?.items || [])
+                .filter((candidate) => String(candidate.id) !== String(loaded.id))
+                .slice(0, 3);
+              setRelatedItems(matches);
+            })
+            .catch(() => {
+              // Related listings are optional; ignore errors cleanly
+            });
+        }
       })
       .catch((err) => {
         if (active) setError(getApiErrorMessage(err, 'Listing not found.'));
@@ -63,20 +90,21 @@ export default function ItemDetail() {
     }
   };
 
-  const handleDelete = async (asAdmin = false) => {
+  const handleConfirmDelete = async () => {
     setDeleting(true);
     setError('');
     try {
-      if (asAdmin) {
+      if (deleteDialog.asAdmin) {
         await client.delete(`/admin/items/${id}`);
         navigate('/admin', { replace: true });
       } else {
         await client.delete(`/items/${id}`);
-        navigate('/dashboard', { replace: true });
+        navigate('/my-listings', { replace: true });
       }
     } catch (err) {
       setError(getApiErrorMessage(err, 'Unable to delete listing.'));
       setDeleting(false);
+      setDeleteDialog({ open: false, asAdmin: false });
     }
   };
 
@@ -107,15 +135,25 @@ export default function ItemDetail() {
 
   const isOwner = Boolean(user && item && user.id === item.owner_id);
   const isAdmin = Boolean(user && user.role === 'ADMIN');
+  const showImage = Boolean(item.image_url) && !imgFailed;
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-      <Link
-        to="/marketplace"
-        className="text-xs font-semibold text-slate-500 transition-colors hover:text-forest-800"
-      >
-        &larr; Back to Marketplace
-      </Link>
+      {/* Breadcrumb */}
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <Link to="/marketplace" className="font-semibold hover:text-forest-800">
+          Marketplace
+        </Link>
+        <span aria-hidden="true">/</span>
+        <Link
+          to={`/marketplace?category=${encodeURIComponent(item.category)}`}
+          className="font-semibold hover:text-forest-800"
+        >
+          {item.category}
+        </Link>
+        <span aria-hidden="true">/</span>
+        <span className="truncate font-medium text-ink">{item.name}</span>
+      </nav>
 
       {error && (
         <div
@@ -130,11 +168,12 @@ export default function ItemDetail() {
         {/* Image & description */}
         <div className="lg:col-span-7">
           <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-card">
-            {item.image_url ? (
+            {showImage ? (
               <img
                 src={item.image_url}
                 alt={item.name}
-                className="max-h-96 w-full object-cover"
+                onError={() => setImgFailed(true)}
+                className="max-h-[420px] w-full object-cover"
               />
             ) : (
               <div className="flex h-72 w-full flex-col items-center justify-center bg-gradient-to-br from-forest-50 to-slate-100 text-forest-800/70">
@@ -150,6 +189,11 @@ export default function ItemDetail() {
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
                   {item.category}
                 </span>
+                {item.college && (
+                  <span className="rounded-full bg-forest-50 px-2.5 py-0.5 text-[11px] font-semibold text-forest-800 ring-1 ring-inset ring-forest-200">
+                    {item.college}
+                  </span>
+                )}
               </div>
 
               <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight text-forest-950">
@@ -186,6 +230,12 @@ export default function ItemDetail() {
                 <dt className="text-slate-500">Pickup location</dt>
                 <dd className="text-right font-semibold text-ink">{item.pickup_location}</dd>
               </div>
+              {item.college && (
+                <div className="flex justify-between gap-4 border-b border-slate-100 pb-2.5">
+                  <dt className="text-slate-500">College</dt>
+                  <dd className="text-right font-semibold text-forest-800">{item.college}</dd>
+                </div>
+              )}
               <div className="flex justify-between gap-4 border-b border-slate-100 pb-2.5">
                 <dt className="text-slate-500">Posted by</dt>
                 <dd className="text-right font-semibold text-ink">{item.owner_name}</dd>
@@ -214,10 +264,10 @@ export default function ItemDetail() {
                   <button
                     type="button"
                     disabled={deleting}
-                    onClick={() => handleDelete(false)}
+                    onClick={() => setDeleteDialog({ open: true, asAdmin: false })}
                     className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
                   >
-                    {deleting ? 'Deleting...' : 'Delete listing'}
+                    Delete listing
                   </button>
                 </div>
               </div>
@@ -312,16 +362,52 @@ export default function ItemDetail() {
                 <button
                   type="button"
                   disabled={deleting}
-                  onClick={() => handleDelete(true)}
+                  onClick={() => setDeleteDialog({ open: true, asAdmin: true })}
                   className="mt-2 w-full rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
                 >
-                  {deleting ? 'Removing...' : 'Remove listing as Admin'}
+                  Remove listing as Admin
                 </button>
               </div>
             )}
           </div>
         </aside>
       </div>
+
+      {/* Related listings */}
+      {relatedItems.length > 0 && (
+        <section className="mt-14 border-t border-slate-200 pt-10">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-forest-700">
+                More in {item.category}
+              </p>
+              <h2 className="mt-1 font-display text-2xl font-semibold text-forest-950">
+                Related listings
+              </h2>
+            </div>
+            <Link
+              to={`/marketplace?category=${encodeURIComponent(item.category)}`}
+              className="text-xs font-semibold text-forest-800 hover:underline"
+            >
+              View all &rarr;
+            </Link>
+          </div>
+          <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {relatedItems.map((rel) => (
+              <ItemCard key={rel.id} item={rel} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      <ConfirmDeleteModal
+        item={deleteDialog.open ? item : null}
+        busy={deleting}
+        onCancel={() => {
+          if (!deleting) setDeleteDialog({ open: false, asAdmin: false });
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 }
