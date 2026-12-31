@@ -214,6 +214,165 @@ test('Admin routes reject STUDENT with 403 and allow ADMIN access', async () => 
   assert.equal(delRes.status, 200);
 });
 
+test('POST /api/requests validates item availability, ownership, duplicates, and creates request', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('SELECT * FROM items WHERE id = $1')) {
+      if (params[0] === 999) return { rows: [] };
+      if (params[0] === 10) return { rows: [{ id: 10, owner_id: 1, status: 'AVAILABLE' }] };
+      if (params[0] === 11) return { rows: [{ id: 11, owner_id: 1, status: 'RESERVED' }] };
+      if (params[0] === 12) return { rows: [{ id: 12, owner_id: 1, status: 'AVAILABLE' }] };
+      return { rows: [{ id: 13, owner_id: 1, status: 'AVAILABLE' }] };
+    }
+    if (sql.includes('SELECT id FROM requests WHERE item_id = $1')) {
+      if (params[0] === 12) return { rows: [{ id: 77 }] };
+      return { rows: [] };
+    }
+    if (sql.includes('INSERT INTO requests')) {
+      return {
+        rows: [
+          {
+            id: 50,
+            item_id: params[0],
+            requester_id: params[1],
+            message: params[2],
+            status: 'PENDING',
+          },
+        ],
+      };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const ownerToken = jwt.sign(
+    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
+    getJwtSecret()
+  );
+  const requesterToken = jwt.sign(
+    { id: 2, email: 'buyer@apollo.edu', name: 'Buyer', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const unauth = await request(app).post('/api/requests').send({ itemId: 10 });
+  assert.equal(unauth.status, 401);
+
+  const missingItem = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${requesterToken}`)
+    .send({ itemId: 999 });
+  assert.equal(missingItem.status, 404);
+
+  const ownItem = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${ownerToken}`)
+    .send({ itemId: 10 });
+  assert.equal(ownItem.status, 400);
+
+  const reservedItem = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${requesterToken}`)
+    .send({ itemId: 11 });
+  assert.equal(reservedItem.status, 409);
+
+  const dupRequest = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${requesterToken}`)
+    .send({ itemId: 12 });
+  assert.equal(dupRequest.status, 409);
+
+  const created = await request(app)
+    .post('/api/requests')
+    .set('Authorization', `Bearer ${requesterToken}`)
+    .send({ itemId: 13, message: 'Can I pick this up today?' });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.request.id, 50);
+  assert.equal(created.body.request.status, 'PENDING');
+  assert.equal(created.body.request.message, 'Can I pick this up today?');
+});
+
+test('GET /api/requests/my and /api/requests/incoming return user requests', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('WHERE r.requester_id = $1')) {
+      assert.equal(params[0], 2);
+      return { rows: [{ id: 50, item_name: 'Desk Lamp', owner_name: 'Alice', status: 'PENDING' }] };
+    }
+    if (sql.includes('WHERE i.owner_id = $1')) {
+      assert.equal(params[0], 2);
+      return { rows: [{ id: 51, item_name: 'Kettle', requester_name: 'Bob', status: 'PENDING' }] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+  const token = jwt.sign(
+    { id: 2, email: 'user@apollo.edu', name: 'User', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const unauthMy = await request(app).get('/api/requests/my');
+  assert.equal(unauthMy.status, 401);
+
+  const myRes = await request(app)
+    .get('/api/requests/my')
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(myRes.status, 200);
+  assert.equal(myRes.body.requests.length, 1);
+  assert.equal(myRes.body.requests[0].item_name, 'Desk Lamp');
+
+  const incomingRes = await request(app)
+    .get('/api/requests/incoming')
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(incomingRes.status, 200);
+  assert.equal(incomingRes.body.requests.length, 1);
+  assert.equal(incomingRes.body.requests[0].requester_name, 'Bob');
+});
+
+test('POST /api/requests/:id/reject enforces ownership, pending status, and rejects request', async () => {
+  const pool = createMockPool(async (sql, params) => {
+    if (sql.includes('FROM requests r') && sql.includes('WHERE r.id = $1')) {
+      if (params[0] === '404') return { rows: [] };
+      if (params[0] === '6') {
+        return { rows: [{ id: 6, item_id: 10, owner_id: 1, status: 'ACCEPTED' }] };
+      }
+      return { rows: [{ id: 5, item_id: 10, owner_id: 1, status: 'PENDING' }] };
+    }
+    if (sql.includes("UPDATE requests SET status = 'REJECTED'")) {
+      return { rows: [{ id: 5, status: 'REJECTED' }] };
+    }
+    return { rows: [] };
+  });
+  const app = createApp(pool);
+
+  const ownerToken = jwt.sign(
+    { id: 1, email: 'owner@apollo.edu', name: 'Owner', role: 'STUDENT' },
+    getJwtSecret()
+  );
+  const otherToken = jwt.sign(
+    { id: 2, email: 'other@apollo.edu', name: 'Other', role: 'STUDENT' },
+    getJwtSecret()
+  );
+
+  const notFound = await request(app)
+    .post('/api/requests/404/reject')
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(notFound.status, 404);
+
+  const forbidden = await request(app)
+    .post('/api/requests/5/reject')
+    .set('Authorization', `Bearer ${otherToken}`);
+  assert.equal(forbidden.status, 403);
+
+  const nonPending = await request(app)
+    .post('/api/requests/6/reject')
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(nonPending.status, 409);
+
+  const rejected = await request(app)
+    .post('/api/requests/5/reject')
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.body.request.status, 'REJECTED');
+});
+
 test('GET /api/items/my requires authentication and returns current user listings', async () => {
   const pool = createMockPool(async (sql, params) => {
     if (sql.includes('FROM items WHERE owner_id = $1')) {
