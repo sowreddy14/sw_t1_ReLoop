@@ -7,6 +7,7 @@ import { CATEGORIES, CONDITIONS } from '../utils/constants.js';
 const NAME_MAX = 160;
 const DESCRIPTION_MAX = 2000;
 const PICKUP_MAX = 200;
+const COLLEGE_MAX = 160;
 const IMAGE_URL_MAX = 500;
 const MAX_SELL_PRICE = 1000000;
 
@@ -31,6 +32,7 @@ export default function ItemForm() {
   const [listingType, setListingType] = useState('DONATE');
   const [price, setPrice] = useState('0');
   const [pickupLocation, setPickupLocation] = useState('');
+  const [college, setCollege] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [imageFile, setImageFile] = useState(null);
 
@@ -56,6 +58,7 @@ export default function ItemForm() {
         setListingType(item.listing_type || 'DONATE');
         setPrice(String(item.price ?? 0));
         setPickupLocation(item.pickup_location || '');
+        setCollege(item.college || '');
         setImageUrl(item.image_url || '');
       })
       .catch((err) => {
@@ -118,6 +121,10 @@ export default function ItemForm() {
       }
     }
 
+    if (college.trim().length > COLLEGE_MAX) {
+      errors.college = `College must be ${COLLEGE_MAX} characters or fewer.`;
+    }
+
     if (trimmedImageUrl) {
       if (trimmedImageUrl.length > IMAGE_URL_MAX) {
         errors.imageUrl = `Image URL must be ${IMAGE_URL_MAX} characters or fewer.`;
@@ -144,6 +151,7 @@ export default function ItemForm() {
       listingType,
       price: listingType === 'DONATE' ? 0 : Number(price),
       pickupLocation: pickupLocation.trim(),
+      college: college.trim() ? college.trim() : null,
       imageUrl: imageUrl.trim() ? imageUrl.trim() : null,
     };
 
@@ -409,6 +417,36 @@ export default function ItemForm() {
                 className="mt-1 text-xs font-medium text-rose-700"
               >
                 {fieldErrors.pickupLocation}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <div className="flex items-baseline justify-between gap-2">
+              <label htmlFor="item-college" className="block text-sm font-semibold text-ink">
+                College <span className="font-normal text-slate-500">(optional)</span>
+              </label>
+              <span className="text-[11px] text-slate-500">
+                {college.length}/{COLLEGE_MAX}
+              </span>
+            </div>
+            <input
+              id="item-college"
+              type="text"
+              maxLength={COLLEGE_MAX}
+              placeholder="e.g. The Apollo University"
+              value={college}
+              onChange={(e) => {
+                setCollege(e.target.value);
+                clearFieldError('college');
+              }}
+              aria-invalid={Boolean(fieldErrors.college)}
+              aria-describedby={fieldErrors.college ? 'item-college-error' : undefined}
+              className="mt-1.5 block w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-ink hover:border-slate-400"
+            />
+            {fieldErrors.college && (
+              <p id="item-college-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">
+                {fieldErrors.college}
               </p>
             )}
           </div>
