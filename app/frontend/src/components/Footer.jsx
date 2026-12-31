@@ -1,85 +1,78 @@
-import { Link } from 'react-router-dom';
-import { ReLoopMark } from './Icons.jsx';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Recycle } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 export default function Footer() {
+  const { isAuthenticated, isAdmin } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const handleHowItWorksClick = (e) => {
+    e.preventDefault();
+    if (location.pathname === '/') {
+      const el = document.getElementById('how-it-works');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+    }
+    navigate('/#how-it-works');
+  };
+
   return (
-    <footer className="border-t border-slate-200 bg-white">
-      <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="grid gap-10 md:grid-cols-12">
-          <div className="md:col-span-5">
+    <footer className="mt-auto border-t border-line bg-navbar transition-colors duration-200">
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+        <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+          <div className="max-w-sm">
             <Link to="/" className="inline-flex items-center gap-2.5">
-              <ReLoopMark className="h-8 w-8" />
-              <span className="text-lg font-bold tracking-tight text-forest-950">ReLoop</span>
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-white shadow-btn-primary">
+                <Recycle className="h-4 w-4" />
+              </div>
+              <span className="font-display text-base font-bold tracking-tight text-ink">
+                ReLoop
+              </span>
             </Link>
-            <p className="mt-3 max-w-sm text-sm leading-relaxed text-slate-600">
-              A centralized community reuse and donation platform built for college hostel students
-              to donate, sell at fixed prices, discover, and exchange everyday essentials.
-            </p>
-            <p className="mt-4 text-xs font-medium text-slate-500">
-              Team Doomforge &middot; The Apollo University &middot; Version v2.0
+            <p className="mt-2.5 text-sm leading-relaxed text-muted">
+              A student marketplace making campus reuse affordable, organized, and sustainable.
             </p>
           </div>
 
-          <div className="md:col-span-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Platform
-            </h3>
-            <ul className="mt-3 space-y-2.5 text-sm text-slate-600">
-              <li>
-                <Link to="/marketplace" className="hover:text-forest-800">
-                  Browse Marketplace
+          <nav
+            className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm font-medium text-muted"
+            aria-label="Footer navigation"
+          >
+            <Link to="/marketplace" className="transition hover:text-primary-text">
+              Browse Items
+            </Link>
+            <a
+              href="/#how-it-works"
+              onClick={handleHowItWorksClick}
+              className="transition hover:text-primary-text"
+            >
+              How It Works
+            </a>
+            {isAuthenticated ? (
+              <Link
+                to={isAdmin ? '/admin' : '/dashboard'}
+                className="transition hover:text-primary-text"
+              >
+                {isAdmin ? 'Admin Panel' : 'Dashboard'}
+              </Link>
+            ) : (
+              <>
+                <Link to="/login" className="transition hover:text-primary-text">
+                  Login
                 </Link>
-              </li>
-              <li>
-                <a href="/#how-it-works" className="hover:text-forest-800">
-                  How It Works
-                </a>
-              </li>
-              <li>
-                <a href="/#features" className="hover:text-forest-800">
-                  Core Features
-                </a>
-              </li>
-              <li>
-                <a href="/#architecture" className="hover:text-forest-800">
-                  System Architecture
-                </a>
-              </li>
-            </ul>
-          </div>
-
-          <div className="md:col-span-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Account Access
-            </h3>
-            <ul className="mt-3 space-y-2.5 text-sm text-slate-600">
-              <li>
-                <Link to="/login" className="hover:text-forest-800">
-                  Student &amp; Admin Sign In
+                <Link to="/register" className="transition hover:text-primary-text">
+                  Signup
                 </Link>
-              </li>
-              <li>
-                <Link to="/register" className="hover:text-forest-800">
-                  Create Student Account
-                </Link>
-              </li>
-              <li>
-                <Link to="/my-listings" className="hover:text-forest-800">
-                  My Listings
-                </Link>
-              </li>
-              <li>
-                <Link to="/dashboard" className="hover:text-forest-800">
-                  Account Dashboard
-                </Link>
-              </li>
-            </ul>
-          </div>
+              </>
+            )}
+          </nav>
         </div>
 
-        <div className="mt-10 flex flex-col items-start justify-between gap-3 border-t border-slate-100 pt-6 text-xs text-slate-500 sm:flex-row sm:items-center">
-          <p>Sprint 1 – DevOps Implementation (21 December 2026 – 3 January 2027)</p>
-          <p>Docker Compose &middot; Nginx &middot; React &middot; Node.js &middot; PostgreSQL</p>
+        <div className="mt-6 border-t border-line pt-5 text-xs text-muted">
+          © {new Date().getFullYear()} ReLoop. All rights reserved.
         </div>
       </div>
     </footer>

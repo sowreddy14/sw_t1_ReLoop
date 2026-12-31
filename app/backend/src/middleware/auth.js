@@ -1,36 +1,83 @@
-import jwt from 'jsonwebtoken';
+const jwt = require('jsonwebtoken');
+const env = require('../config/env');
+const db = require('../config/db');
+const AppError = require('../utils/AppError');
+const { toSafeUser } = require('../utils/helpers');
 
-export function getJwtSecret() {
-  return process.env.JWT_SECRET || 'reloop-dev-secret-change-in-prod';
+function extractBearerToken(req) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = header.slice(7).trim();
+  return token || null;
 }
 
-export function authenticate(req, res, next) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Authentication required' });
-  }
-
-  const token = authHeader.slice(7);
+async function authenticate(req, _res, next) {
   try {
-    const payload = jwt.verify(token, getJwtSecret());
-    req.user = {
-      id: payload.id,
-      email: payload.email,
-      name: payload.name,
-      role: payload.role,
-    };
-    return next();
-  } catch {
-    return res.status(401).json({ error: 'Invalid or expired token' });
+    const token = extractBearerToken(req);
+    if (!token) {
+      throw new AppError(401, 'Authentication required. Please log in.');
+    }
+
+    let payload;
+    try {
+      payload = jwt.verify(token, env.getJwtSecret());
+    } catch (_err) {
+      throw new AppError(401, 'Invalid or expired authentication token.');
+    }
+
+    const result = await db.query(
+      'SELECT id, name, email, role, created_at, updated_at FROM users WHERE id = $1',
+      [payload.sub]
+    );
+
+    if (result.rows.length === 0) {
+      throw new AppError(401, 'User account no longer exists.');
+    }
+
+    req.user = toSafeUser(result.rows[0]);
+    next();
+  } catch (err) {
+    next(err);
   }
 }
 
-export function requireRole(role) {
-  return (req, res, next) => {
-    if (!req.user || req.user.role !== role) {
-      return res.status(403).json({ error: 'Forbidden: insufficient permissions' });
+async function optionalAuthenticate(req, _res, next) {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
+      req.user = null;
+      return next();
     }
-    return next();
+
+    const payload = jwt.verify(token, env.getJwtSecret());
+    const result = await db.query(
+      'SELECT id, name, email, role, created_at, updated_at FROM users WHERE id = $1',
+      [payload.sub]
+    );
+    req.user = result.rows.length > 0 ? toSafeUser(result.rows[0]) : null;
+    next();
+  } catch (_err) {
+    req.user = null;
+    next();
+  }
+}
+
+function requireRole(...allowedRoles) {
+  return (req, _res, next) => {
+    if (!req.user) {
+      return next(new AppError(401, 'Authentication required.'));
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      return next(new AppError(403, 'You do not have permission to perform this action.'));
+    }
+    next();
   };
 }
 
+module.exports = {
+  authenticate,
+  optionalAuthenticate,
+  requireRole,
+};
